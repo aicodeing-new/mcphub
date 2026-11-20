@@ -1,0 +1,80 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-grafana-aliprod
+  namespace: mcphub
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcp-grafana-aliprod
+  template:
+    metadata:
+      labels:
+        app: mcp-grafana-aliprod
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - name: mcp-grafana
+        image: harbor.magikcloud.cn/docker.io/grafana/mcp-grafana:2.3.0@sha256:c27248b5919d09d64ea273ca1b128b32902c6796f6e2dfcd11849d4f1363f9ed
+        command: ["/app/mcp-grafana"]
+        args:
+        - --transport
+        - streamable-http
+        - --address
+        - 0.0.0.0:8000
+        - --allowed-hosts
+        - mcp-grafana-aliprod.mcphub.svc:8000
+        ports:
+        - name: http
+          containerPort: 8000
+        envFrom:
+        - secretRef:
+            name: mcp-grafana-aliprod-runtime
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+        startupProbe:
+          httpGet:
+            path: /healthz
+            port: http
+            httpHeaders:
+            - name: Host
+              value: mcp-grafana-aliprod.mcphub.svc:8000
+          periodSeconds: 5
+          failureThreshold: 24
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+            httpHeaders:
+            - name: Host
+              value: mcp-grafana-aliprod.mcphub.svc:8000
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+            httpHeaders:
+            - name: Host
+              value: mcp-grafana-aliprod.mcphub.svc:8000
+          periodSeconds: 10
+          timeoutSeconds: 4
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-grafana-aliprod
+  namespace: mcphub
+spec:
+  type: ClusterIP
+  selector:
+    app: mcp-grafana-aliprod
+  ports:
+  - name: http
+    port: 8000
+    targetPort: http
