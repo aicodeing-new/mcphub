@@ -56,7 +56,7 @@ export const useUserData = () => {
   // Update an existing user
   const updateUser = async (username: string, data: UserUpdateData) => {
     try {
-      const result: ApiResponse<User> = await apiPut(`/users/${username}`, data);
+      const result: ApiResponse<User> = await apiPut(`/users/${encodeURIComponent(username)}`, data);
       triggerRefresh();
       return result || null;
     } catch (err) {
@@ -68,7 +68,7 @@ export const useUserData = () => {
   // Delete a user
   const deleteUser = async (username: string) => {
     try {
-      const result = await apiDelete(`/users/${username}`);
+      const result = await apiDelete(`/users/${encodeURIComponent(username)}`);
       if (!result?.success) {
         setError(result?.message || t('users.deleteError'));
         return result;

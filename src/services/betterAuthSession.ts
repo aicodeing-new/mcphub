@@ -11,6 +11,8 @@ import { getBetterAuthRuntimeConfig } from './betterAuthConfig.js';
 import { getUserDao } from '../dao/index.js';
 import { isForwardAuthUser } from './forwardAuthService.js';
 import { logger } from '../utils/logger.js';
+import { feishuUsernameCandidates } from '../utils/username.js';
+import { isRegistrationUsernameReserved } from './registrationService.js';
 
 export const getBetterAuthSession = async (req: Request): Promise<any | null> => {
   if (!(await getBetterAuthRuntimeConfig()).enabled) {
@@ -83,63 +85,57 @@ export const resolveBetterAuthUser = async (req: Request): Promise<IUser | null>
     return ssoMatch;
   }
 
-  // Priority 2: auto-create new non-admin user (unless disabled)
-  const username = email || session.user?.name || ssoUserId;
-  if (!username) {
-    return null;
-  }
-
   const runtimeConfig = await getBetterAuthRuntimeConfig();
-  if (runtimeConfig.disableAutoCreate) {
-    logger.warn(`SSO auto-creation disabled: user "${username}" not found in system`);
-    return null;
+  if (runtimeConfig.disableAutoCreate) return null;
+
+  let feishuProfile = false;
+  let candidates: string[] = [email || session.user?.name || ssoUserId];
+  if (runtimeConfig.providers?.feishu?.enabled) {
+    const { auth } = await import('../betterAuth.js');
+    const { adapter } = await auth.$context;
+    const feishu = await adapter.findOne({
+      model: 'account',
+      where: [
+        { field: 'userId', value: ssoUserId },
+        { field: 'providerId', value: 'feishu' },
+      ],
+      select: ['id'],
+    });
+    if (feishu) {
+      feishuProfile = true;
+      if (typeof session.user.name !== 'string' || !session.user.name.trim()) return null;
+      candidates = feishuUsernameCandidates(session.user.name, ssoUserId);
+    }
   }
 
-  // Fail closed on username or email collision: never adopt or mutate an
-  // existing local, admin, forward-auth, or other SSO account.
-  // Re-check by ssoUserId before rejecting so a concurrent first login for the
-  // same SSO identity does not fail with a spurious 401.
-  if (await findUserByUsername(username)) {
-    const concurrentUser = rejectForwardAuthUser(await findUserBySsoUserId(ssoUserId));
-    if (concurrentUser === null) {
+  const concurrentLogin = async () => {
+    const user = rejectForwardAuthUser(await findUserBySsoUserId(ssoUserId));
+    return user && isAvailable(user) ? user : null;
+  };
+
+  // Identical Feishu names can represent different people. Only a matching SSO ID
+  // can reclaim an account. A colliding email never authorizes a second account.
+  for (const username of candidates) {
+    if (await findUserByUsername(username)) {
+      const concurrent = await concurrentLogin();
+      if (concurrent) return concurrent;
+      continue;
+    }
+    if (feishuProfile && (await isRegistrationUsernameReserved(username))) continue;
+    if (email && (await findUserByEmail(email))) return concurrentLogin();
+    const created = await createUser({
+      username,
+      password: crypto.randomUUID(),
+      isAdmin: false,
+      email,
+      ssoUserId,
+    });
+    if (created) return created;
+    const concurrent = await concurrentLogin();
+    if (concurrent) return concurrent;
+    // A different Feishu user may have claimed this name during createUser.
+    if (username === candidates[candidates.length - 1] || !(await findUserByUsername(username)))
       return null;
-    }
-    if (concurrentUser) {
-      return concurrentUser;
-    }
-    logger.warn(
-      `Better Auth login refused: username "${username}" already belongs to another account`,
-    );
-    return null;
   }
-  if (email && (await findUserByEmail(email))) {
-    const concurrentUser = rejectForwardAuthUser(await findUserBySsoUserId(ssoUserId));
-    if (concurrentUser === null) {
-      return null;
-    }
-    if (concurrentUser) {
-      return concurrentUser;
-    }
-    logger.warn(
-      `Better Auth login refused: email "${email}" already belongs to another account`,
-    );
-    return null;
-  }
-
-  const generatedPassword = crypto.randomUUID();
-  const createdUser = await createUser({
-    username,
-    password: generatedPassword,
-    isAdmin: false,
-    email,
-    ssoUserId,
-  });
-  if (createdUser) {
-    return createdUser;
-  }
-
-  // Handle race condition: another concurrent request for the same SSO identity
-  // may have created the user between our check and createUser.
-  const refreshedUser = rejectForwardAuthUser(await findUserBySsoUserId(ssoUserId));
-  return refreshedUser && isAvailable(refreshedUser) ? refreshedUser : null;
+  return null;
 };

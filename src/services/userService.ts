@@ -8,6 +8,9 @@ import { getBearerKeyDao, getUserDao, getGroupDao, getServerDao } from '../dao/i
 import type { RequestPrincipal } from './authorizationService.js';
 import { logger } from '../utils/logger.js';
 import { userAccessEvents } from './userAccessEvents.js';
+import { checkReservedUsername } from '../utils/username.js';
+
+export { checkReservedUsername };
 
 // Get all users
 export const getAllUsers = async (): Promise<IUser[]> => {
@@ -20,21 +23,6 @@ export const getUserByUsername = async (username: string): Promise<IUser | undef
   const userDao = getUserDao();
   const user = await userDao.findByUsername(username);
   return user || undefined;
-};
-
-/** Usernames reserved for system use (case-insensitive). */
-const RESERVED_USERNAMES = ['system', 'admin', 'guest', 'root'];
-
-/**
- * Check if a username is reserved for system use.
- * Returns the reason string if reserved, or null if allowed.
- */
-export const checkReservedUsername = (username: string): string | null => {
-  const lower = username.toLowerCase();
-  if (RESERVED_USERNAMES.includes(lower)) {
-    return `Username "${username}" is reserved and cannot be used`;
-  }
-  return null;
 };
 
 // Create a new user

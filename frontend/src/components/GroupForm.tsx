@@ -376,6 +376,7 @@ const GroupForm = ({
             {section === 'servers' && (
               <ServerToolConfig
                 servers={allServers}
+                groupOwner={group?.owner ?? auth.user?.username}
                 value={formData.servers as IGroupServerConfig[]}
                 onChange={(servers) => setFormData((prev) => ({ ...prev, servers }))}
                 className="border border-[var(--hub-line)] rounded-lg p-4 bg-[var(--hub-bg-2)]"

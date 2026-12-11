@@ -5,6 +5,7 @@ import {
   getOAuthTokenDao,
   getBearerKeyDao,
   getUserConfigDao,
+  getSystemConfigDao,
 } from '../dao/DaoFactory.js';
 import { isUsernameReferencedBySkills } from './hostedSkillCatalog.js';
 
@@ -18,19 +19,21 @@ export const isRegistrationUsernameReserved = async (username: string): Promise<
   // Legacy resources without an explicit owner belong to admin.
   if (username === 'admin') return true;
 
-  const [servers, groups, clients, tokens, keys, hasUserConfig] = await Promise.all([
+  const [servers, groups, clients, tokens, keys, hasUserConfig, systemConfig] = await Promise.all([
     getServerDao().findAll(),
     getGroupDao().findAll(),
     getOAuthClientDao().findAll(),
     getOAuthTokenDao().findAll(),
     getBearerKeyDao().findAll(),
     getUserConfigDao().exists(username),
+    getSystemConfigDao().get(),
   ]);
   const referencesUser = (resource: { owner?: string; sharedWithUsers?: string[] }): boolean =>
     resource.owner?.trim() === username || resource.sharedWithUsers?.includes(username) === true;
 
   return (
     hasUserConfig ||
+    (systemConfig?.toolPolicies ?? []).some((rule) => rule.username === username) ||
     servers.some(referencesUser) ||
     groups.some(referencesUser) ||
     clients.some(referencesUser) ||

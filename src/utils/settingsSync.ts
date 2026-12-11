@@ -125,6 +125,7 @@ const declarationSchema = z.object({
                 name,
                 alias: z.string().optional(),
                 preserveToolNames: z.boolean().optional(),
+                publishedServerId: z.string().min(1).optional(),
                 tools: selection.optional(),
                 prompts: selection.optional(),
                 resources: selection.optional(),

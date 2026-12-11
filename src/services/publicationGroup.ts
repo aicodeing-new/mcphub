@@ -93,8 +93,8 @@ export async function resolveRouteGroup(routeGroup?: string): Promise<IGroup | n
  * name the group itself: reaching the route through server containment alone does not
  * extend to content published to the group (#1673).
  */
-export async function resolvePublicationGroup(routeGroup?: string): Promise<IGroup | null> {
-  const group = await findRouteGroup(routeGroup);
+export async function resolvePublicationGroup(routeGroup?: string | IGroup): Promise<IGroup | null> {
+  const group = typeof routeGroup === 'object' ? routeGroup : await findRouteGroup(routeGroup);
   if (!group) return null;
   const user = UserContextService.getInstance().getCurrentUser();
   if (!canAccessGroupRoute(group, user ?? undefined)) return null;

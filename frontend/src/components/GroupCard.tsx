@@ -215,6 +215,16 @@ const GroupCard = ({
   const serverNames = getServerNames(group.servers);
   const groupServers = servers.filter((s) => serverNames.includes(s.name));
 
+  const directNames = new Set(groupServers.map((server) => server.name));
+  const published = group.servers.flatMap((entry) =>
+    typeof entry !== 'string' &&
+    entry.publishedServerId &&
+    !directNames.has(entry.name) &&
+    Array.isArray(entry.tools)
+      ? [{ name: entry.alias || entry.name, tools: entry.tools }]
+      : [],
+  );
+
   const tally = (server: Server) => {
     const cfg = getServerConfig(group, server.name);
     const prefix = `${server.name}${nameSeparator}`;
@@ -250,7 +260,9 @@ const GroupCard = ({
     };
   };
 
-  const totalVisibleTools = groupServers.reduce((acc, s) => acc + tally(s).visibleTools, 0);
+  const totalVisibleTools =
+    groupServers.reduce((acc, s) => acc + tally(s).visibleTools, 0) +
+    published.reduce((count, entry) => count + entry.tools.length, 0);
 
   const skillNode = (
     <>
@@ -424,6 +436,11 @@ const GroupCard = ({
                 </div>
               );
             })}
+            {published.map(({ name, tools }) => (
+              <div key={name} data-route-source="server" className="group-route-node">
+                <span className="hub-mono min-w-0 wrap-anywhere">{name} · {tools.join(', ')}</span>
+              </div>
+            ))}
             <div data-route-source={linksToMcp ? 'mcp' : undefined} className="group-route-node">
               {skillNode}
             </div>
@@ -448,7 +465,7 @@ const GroupCard = ({
 
           <GroupRouteLines
             diagram={diagramRef}
-            serverOrder={JSON.stringify(groupServers.map(({ name }) => name))}
+            serverOrder={JSON.stringify(serverNames)}
             mcpSourceCounts={mcpSourceCounts}
           />
 
@@ -495,7 +512,7 @@ const GroupCard = ({
         <div>
           <div className="hub-mono">
             <span className="inline-block whitespace-nowrap">
-              <span style={{ color: 'var(--hub-ink-2)' }}>{groupServers.length}</span>{' '}
+              <span style={{ color: 'var(--hub-ink-2)' }}>{groupServers.length + published.length}</span>{' '}
               {t('nav.servers').toLowerCase()}
             </span>
             <span className="inline-block whitespace-nowrap">

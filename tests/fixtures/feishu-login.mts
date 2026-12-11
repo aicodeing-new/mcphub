@@ -100,7 +100,7 @@ globalThis.fetch = async (input, init) => {
       tenant_key: tenant,
       open_id: openId,
       enterprise_email: enterpriseEmail,
-      name: 'Team member',
+      name: '陈小雨',
     },
   });
 };
@@ -169,6 +169,7 @@ try {
     if (scenario.allow) {
       assert.equal(result.headers.get('location'), '/done');
       if (!enterpriseEmail) assert.match(data.user.email, /@feishu\.invalid$/);
+      assert.equal(data.user.name, '陈小雨');
       assert.equal(data.user.emailVerified, false);
       const { internalAdapter } = await auth.$context;
       const accounts = await internalAdapter.findAccounts(data.user.id);

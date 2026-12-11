@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { IUser } from '../types/index.js';
 import { getUserDao } from '../dao/index.js';
+import { withDatabaseSavepoint } from '../db/transactionContext.js';
 import { logger } from '../utils/logger.js';
 
 const isDuplicateUserError = (error: unknown): boolean => {
@@ -43,12 +44,14 @@ export const getUsers = async (): Promise<IUser[]> => {
 export const createUser = async (userData: IUser): Promise<IUser | null> => {
   try {
     const userDao = getUserDao();
-    return await userDao.createWithHashedPassword(
-      userData.username,
-      userData.password,
-      userData.isAdmin,
-      userData.email ?? undefined,
-      userData.ssoUserId ?? undefined,
+    return await withDatabaseSavepoint(() =>
+      userDao.createWithHashedPassword(
+        userData.username,
+        userData.password,
+        userData.isAdmin,
+        userData.email ?? undefined,
+        userData.ssoUserId ?? undefined,
+      ),
     );
   } catch (error) {
     if (!isDuplicateUserError(error)) {

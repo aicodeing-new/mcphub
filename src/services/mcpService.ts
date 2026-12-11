@@ -33,6 +33,8 @@ import { DEFAULT_INSTALL_BASE_URL, resolveInstallBaseUrl } from '../utils/instal
 import { isLegacyServerId, legacyServerId } from '../utils/serverIdentity.js';
 import { registerServerIdRemapListener } from '../utils/serverIdReferences.js';
 import { listVisiblePersonalKeyServers } from './personalKeyServerScope.js';
+import { getPublishedGroupServer, hasPublishedServer, withPublishedGroupTools } from './groupToolScope.js';
+import { resolvePublicationGroup } from './publicationGroup.js';
 import {
   hasStagedTools,
   resolveStagingCwd,
@@ -4454,6 +4456,7 @@ const resolveStagingTargets = async (group: string | undefined): Promise<Staging
     // Cheap pre-check: most routes have no staging server and must not pay a
     // config read per server on every tools/list.
     if (!serverInfo.config?.staging && !hasStagedTools(serverInfo.config ?? {})) continue;
+    if (!getDataService().filterData([serverInfo]).length) continue;
     const config = (await getServerDao().findById(serverInfo.name)) ?? serverInfo.config;
     if (!config || !hasStagedTools(config)) continue;
     const validation = validateSshServerConfig(config);
@@ -5710,8 +5713,29 @@ const withToolPolicy = async (
   return withRequestServers(eligible, () => handler(request, extra));
 };
 
+// Only an authenticated member on this exact group's MCP tool route may use a publication.
+// Global discovery, direct requests, prompts, resources and hub built-ins retain ordinary visibility.
+const withToolServerScope = async <T>(extra: any, action: () => Promise<T>): Promise<T> => {
+  const route = getMcpRequestGroup(extra);
+  const user = UserContextService.getInstance().getCurrentUser();
+  if (!route || !user || user.isAdmin || extra?.server || isSmartRoutingGroup(route)) {
+    return withReplicaServerScope(action);
+  }
+  const group = await findRouteGroup(route);
+  const hasPublication = group?.servers?.some(
+    (entry) => typeof entry !== 'string' && entry.publishedServerId,
+  );
+  if (!group || !hasPublication || !(await resolvePublicationGroup(group))) {
+    return withReplicaServerScope(action);
+  }
+  const definitions = await getServerDao().findAll();
+  return withPublishedGroupTools(group, definitions, () =>
+    withReplicaServerScope(action, definitions),
+  );
+};
+
 export const handleListToolsRequest = async (request: any, extra: any) => {
-  const result = await withReplicaServerScope(() =>
+  const result = await withToolServerScope(extra, () =>
     withToolPolicy(listToolsWithPrincipal, request, extra, false),
   );
   if ((await getSystemConfigDao().get())?.normalizeToolNames !== true) return result;
@@ -5738,7 +5762,10 @@ const withStdioOwnerScope = async <T>(action: () => Promise<T>): Promise<T> => {
 };
 
 // Polling refreshes connections; authorization always reads the current shared records.
-const withReplicaServerScope = async <T>(action: () => Promise<T>): Promise<T> => {
+const withReplicaServerScope = async <T>(
+  action: () => Promise<T>,
+  liveServers?: ServerConfigWithName[],
+): Promise<T> => {
   if (!isReplicaMode()) return withStdioOwnerScope(action);
   const context = UserContextService.getInstance();
   const current = context.getCurrentUser() as (IUser & RequestPrincipal) | null;
@@ -5753,13 +5780,14 @@ const withReplicaServerScope = async <T>(action: () => Promise<T>): Promise<T> =
   if (current && (!user || user.disabled || (current.id && current.id !== user.id))) {
     throw new Error('User no longer exists');
   }
-  const definitions = getDataService().filterData(
-    await getServerDao().findAll(),
-    user ?? undefined,
-  );
-  const byName = new Map<string, ServerConfigWithName>(
-    definitions.map((server) => [server.name, server]),
-  );
+  const all = liveServers ?? (await getServerDao().findAll());
+  const visibleDefinitions: ServerConfigWithName[] = getDataService().filterData(all, user ?? undefined);
+  const byName = new Map(visibleDefinitions.map((server) => [server.name, server]));
+  if (liveServers) {
+    for (const server of liveServers) {
+      if (hasPublishedServer(server)) byName.set(server.name, server);
+    }
+  }
   const ownerPermissions = new Map<string, Promise<boolean>>();
   const visible: ServerInfo[] = [];
   for (const info of getRequestServers(serverInfos)) {
@@ -5847,7 +5875,7 @@ const handleOriginalToolCallRequest = (request: any, extra: any, policyGroupId?:
     return handleHubSkillToolCall(request, extra);
   }
   return observeToolCall(() =>
-    withReplicaServerScope(() =>
+    withToolServerScope(extra, () =>
       withToolPolicy(
         callToolWithPrincipal,
         request,
@@ -5869,7 +5897,7 @@ export const handleCallToolRequest = async (request: any, extra: any, policyGrou
   }
   if ((await getSystemConfigDao().get())?.normalizeToolNames === true && !extra?.server) {
     // Resolve through the caller's current catalog; never retain aliases across principals.
-    const catalog = await withReplicaServerScope(() =>
+    const catalog = await withToolServerScope(extra, () =>
       withToolPolicy(listToolsWithPrincipal, {}, extra, false),
     );
     const aliases = compatibleToolNames(catalog.tools);
@@ -6067,12 +6095,12 @@ export const getFilteredServerInfosForGroup = async (
   options?: { requireClient?: boolean },
 ): Promise<FilteredGroupServersResult> => {
   // Resolve raw groups so legacy routing remains compatible, then enforce explicit visibility.
-  let matchedGroup = false;
+  let matchedGroup: IGroup | null = null;
   let serverConfigs: IGroupServerConfig[] = [];
   if (group) {
     const foundGroup = await findRouteGroup(group);
     if (foundGroup) {
-      matchedGroup = true;
+      matchedGroup = foundGroup;
       if (!canAccessGroupRoute(foundGroup)) {
         return { filteredServerInfos: [], serverConfigsByName: new Map() };
       }
@@ -6086,7 +6114,17 @@ export const getFilteredServerInfosForGroup = async (
   );
 
   const filteredServerInfos: ServerInfo[] = [];
-  for (const serverInfo of getVisibleServerInfos()) {
+  const candidates = [...getVisibleServerInfos()];
+  if (matchedGroup && serverConfigs.some((entry) => entry.publishedServerId)) {
+    const visible = new Set(candidates.map((info) => info.name));
+    for (const info of getRequestServers(serverInfos)) {
+      const entry = serverConfigsByName.get(info.name);
+      if (!entry?.publishedServerId || visible.has(info.name)) continue;
+      const published = getPublishedGroupServer(matchedGroup, entry, info);
+      if (published) candidates.push(published);
+    }
+  }
+  for (const serverInfo of candidates) {
     if (serverInfo.enabled === false) continue;
     if (options?.requireClient && !serverInfo.client) continue;
 

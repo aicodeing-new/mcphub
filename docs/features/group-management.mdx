@@ -40,6 +40,12 @@ Groups are named collections of MCP servers that can be accessed through dedicat
 
 4. **Add Servers**: Select servers to include in the group
 
+### Share a read-only tool selection
+
+Keep the source server private. Create a group such as `readonly` with the same owner as the server. Set the group visibility to **Public** to share with all signed-in members, or select individual users or user groups. In the **Servers** tab, expand the source server, select individual tools, enable **Share selected tools with group members**, and save. A personal key with access to this group can list and call the selected tools at `/mcp/readonly`. Each newly added upstream tool needs an explicit selection. Verify that each selected operation is read-only for the upstream credential, particularly tools accepting free-form SQL or scripts.
+
+Sharing is scoped to the named MCP group and the server’s stable ID. Replacing a server requires sharing its tools again. Other permissions on the server still apply independently, including direct access to public servers.
+
 ### Bulk Capability Selection
 
 Expand a server in the group editor to search tools, prompts, or resources by name (resource URI) or description. Search is a case-insensitive substring match, not a glob or regular expression. **Select visible**, **Deselect visible**, and **Invert visible** affect only the filtered items; other selections stay unchanged.

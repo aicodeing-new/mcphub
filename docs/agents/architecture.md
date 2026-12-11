@@ -44,6 +44,8 @@ There are two ledger backends selected once in `settings.ts`: file mode (`FileSt
 
 Bearer keys have explicit kinds. Legacy and operator-created keys use `kind: 'system'`; user-level keys use `kind: 'user'` and must have an `owner`. Do not infer the kind from whether `owner` is empty. Personal keys support `all`, `groups`, or `servers` scope; add no named-route exceptions for server-scoped personal keys. Server-scoped personal keys use the shared `/mcp` endpoint and intersect server IDs with the owner's live permissions; allowed-group scope must intersect with the owner's permissions and must not allow global or direct-server routes. User-level keys restore the owner's live user context on MCP transport requests and are not dashboard API credentials.
 
+A group owner may delegate a finite tool selection from a server they own by pinning its stable ID to the group member. Named MCP tool requests check the current group's visibility, key grant, source identity and tool selection. Keep publication permissions scoped to tool discovery and invocation on that group route. See [group management](../features/group-management.mdx).
+
 ## Routing surface
 
 - `/mcp/{group|server}` routes to a group, server, or `$smart`. `SMART_ROUTING_PATH` adds a reserved alias for `$smart`; transport middleware normalizes the alias before authentication while preserving the original OAuth resource URL.

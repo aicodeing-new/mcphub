@@ -85,7 +85,7 @@ beforeAll(async () => {
         visibility: 'public',
         env: { PERSONAL_KEY: 'full-visible' },
       },
-      hidden: { ...upstream, visibility: 'private' },
+      hidden: { ...upstream, id: '44444444-4444-4444-8444-444444444444', visibility: 'private', env: { PERSONAL_KEY: 'full-private-fixture' } },
       outside: { ...upstream, id: '22222222-2222-4222-8222-222222222223', visibility: 'public' },
     },
     groups: [
@@ -269,6 +269,87 @@ it('intersects group scope, owner visibility and capability selections for disco
   expect(JSON.stringify(await client.readResource({ uri: 'personal://identity' }))).toContain(
     'Resource not found',
   );
+});
+
+it('publishes an explicit private tool only to authorized members on the named MCP group route', async () => {
+  const group = (await getGroupDao().findById(teamId))!;
+  const server = (await getServerDao().findById('hidden'))!;
+  const publication = {
+    name: 'hidden',
+    publishedServerId: server.id,
+    tools: ['identity'],
+    alias: 'private-source',
+  };
+  try {
+    await getGroupDao().update(teamId, { servers: [publication] });
+    expect(getServerByName('hidden')!.tools.map((tool) => tool.name)).toContain(
+      'hidden-rotate_identity',
+    );
+    const member = await connect('/mcp/team');
+    const tools = async (client: Client) => (await client.listTools()).tools.map((t) => t.name);
+    expect(await tools(member)).toEqual(['private-source-identity']);
+    expect(
+      (await member.callTool({ name: 'private-source-identity', arguments: {} })).isError,
+    ).not.toBe(true);
+    for (const denied of [
+      'rotate_identity',
+      'private-source-rotate_identity',
+      'hidden-rotate_identity',
+    ]) {
+      expect((await member.callTool({ name: denied, arguments: {} })).isError).toBe(true);
+    }
+    expect((await member.listPrompts()).prompts).toEqual([]);
+    expect((await member.listResources()).resources).toEqual([]);
+    const companyMember = await connect('/mcp/team', 'legacy');
+    expect(await tools(companyMember)).toEqual(['private-source-identity']);
+    const aggregate = await connect('/mcp', 'legacy');
+    expect((await tools(aggregate)).some((t) => t.startsWith('hidden-'))).toBe(false);
+    expect((await aggregate.callTool({ name: 'hidden-identity', arguments: {} })).isError).toBe(
+      true,
+    );
+    const direct = await connect('/mcp/hidden', 'legacy');
+    expect(await tools(direct)).toEqual([]);
+    expect((await direct.callTool({ name: 'identity', arguments: {} })).isError).toBe(true);
+    const previousPolicies = (await getSystemConfigDao().get())?.toolPolicies ?? [];
+    try {
+      await getSystemConfigDao().update({
+        toolPolicies: [
+          {
+            id: 'deny-reader',
+            effect: 'deny',
+            username: 'alice',
+            serverId: server.id,
+            tool: 'identity',
+          },
+        ],
+      });
+      expect(await tools(member)).toEqual([]);
+      expect((await member.callTool({ name: 'private-source-identity' })).isError).toBe(true);
+    } finally {
+      await getSystemConfigDao().update({ toolPolicies: previousPolicies });
+    }
+    for (const change of [{ publishedServerId: 'retired-id' }, { tools: 'all' as const }]) {
+      await getGroupDao().update(teamId, { servers: [{ ...publication, ...change }] });
+      expect(await tools(member)).toEqual([]);
+      expect(
+        (await member.callTool({ name: 'private-source-identity', arguments: {} })).isError,
+      ).toBe(true);
+    }
+    await getGroupDao().update(teamId, {
+      visibility: 'group',
+      sharedWithUsers: ['alice'],
+      servers: [publication],
+    });
+    expect(await tools(member)).toEqual(['private-source-identity']);
+    await getGroupDao().update(teamId, { sharedWithUsers: [] });
+    await expect(initialize('/mcp/team')).resolves.toMatchObject({ status: 403 });
+  } finally {
+    await getGroupDao().update(teamId, {
+      servers: group.servers,
+      visibility: group.visibility,
+      sharedWithUsers: [],
+    });
+  }
 });
 
 it.each([

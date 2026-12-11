@@ -25,8 +25,13 @@ jest.mock('../../src/services/betterAuthConfig.js', () => ({
 
 // ── Mock Better Auth modules (used by getBetterAuthSession) ──────
 const mockSessionGet = jest.fn();
+const mockFindProvider = jest.fn();
+const mockReserved = jest.fn(async (_name: string) => false);
+jest.mock('../../src/services/registrationService.js', () => ({
+  isRegistrationUsernameReserved: (name: string) => mockReserved(name),
+}));
 jest.mock('../../src/betterAuth.js', () => ({
-  auth: { api: { getSession: mockSessionGet } },
+  auth: { api: { getSession: mockSessionGet }, $context: { adapter: { findOne: mockFindProvider } } },
 }));
 jest.mock('better-auth/node', () => ({
   fromNodeHeaders: jest.fn((h: any) => h),
@@ -42,6 +47,70 @@ describe('resolveBetterAuthUser', () => {
     mockGetBetterAuthRuntimeConfig.mockResolvedValue({
       enabled: true,
       disableAutoCreate: false,
+    });
+  });
+
+  describe('Feishu member names', () => {
+    const ssoId = 'fixture-feishu-id';
+    const email = 'fixture@feishu.invalid';
+    beforeEach(() => {
+      mockGetBetterAuthRuntimeConfig.mockResolvedValue({
+        enabled: true,
+        providers: { feishu: { enabled: true } },
+      });
+      mockSessionGet.mockResolvedValue({ user: { id: ssoId, email, name: '陈小雨' } });
+      mockFindProvider.mockResolvedValue({ id: 'verified-account' });
+      mockFindByUsername.mockResolvedValue(null);
+      mockFindBySsoUserId.mockResolvedValue(null);
+      mockFindByEmail.mockResolvedValue(null);
+      mockCreateWithHashedPassword.mockImplementation(
+        async (username, _password, isAdmin, email, ssoUserId) => ({
+          username,
+          isAdmin,
+          email,
+          ssoUserId,
+        }),
+      );
+    });
+    it('uses the linked Feishu profile name even when Better Auth supplies an email alias', async () => {
+      expect(await resolveBetterAuthUser(makeReq())).toMatchObject({
+        username: '陈小雨',
+        email,
+        isAdmin: false,
+      });
+      expect(mockFindProvider).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: [
+            { field: 'userId', value: ssoId },
+            { field: 'providerId', value: 'feishu' },
+          ],
+        }),
+      );
+    });
+    it.each(['陈小雨', 'admin', '__proto__'])(
+      'disambiguates a duplicate or reserved name (%s)',
+      async (name) => {
+        mockSessionGet.mockResolvedValue({ user: { id: ssoId, email, name } });
+        mockFindByUsername.mockImplementation(async (value) =>
+          value === name ? { username: name } : null,
+        );
+        const user = await resolveBetterAuthUser(makeReq());
+        expect(user?.username).toMatch(new RegExp('^' + name + '-[0-9a-f]{12}$'));
+        expect(user?.isAdmin).toBe(false);
+      },
+    );
+    it('keeps an unclaimed username with existing access grants reserved', async () => {
+      mockReserved.mockImplementationOnce(async () => true);
+      expect((await resolveBetterAuthUser(makeReq()))?.username).toMatch(/^陈小雨-[0-9a-f]{12}$/);
+    });
+    it('keeps the original naming rule for other providers on the same installation', async () => {
+      mockFindProvider.mockResolvedValue(null);
+      expect((await resolveBetterAuthUser(makeReq()))?.username).toEqual(email);
+    });
+    it('refuses an email belonging to a different local account', async () => {
+      mockFindByEmail.mockResolvedValue({ username: 'different', isAdmin: true });
+      expect(await resolveBetterAuthUser(makeReq())).toBeNull();
+      expect(mockCreateWithHashedPassword).not.toHaveBeenCalled();
     });
   });
 

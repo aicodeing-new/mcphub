@@ -29,6 +29,7 @@ jest.mock('../../src/dao/index.js', () => ({
 
 jest.mock('../../src/services/mcpService.js', () => ({
   notifyToolChanged: jest.fn(),
+  getServerByName: jest.fn(),
   broadcastToolListChanged: jest.fn(),
   broadcastPromptListChanged: jest.fn(),
   broadcastResourceListChanged: jest.fn(),
@@ -244,6 +245,19 @@ describe('group visibility', () => {
       { name: 'visible', visibility: 'public', owner: 'admin' },
       { name: 'secret', visibility: 'private', owner: 'admin' },
     ]);
+  });
+
+  it('requires the group and source to have the same owner before delegating tools', async () => {
+    const source = { name: 'visible', owner: 'admin', visibility: 'public', id: 'source-id' };
+    mockServerDao.findAll.mockResolvedValue([source]);
+    const entry = { name: 'visible', tools: ['read'], publishedServerId: source.id };
+    const create = (owner: string) =>
+      createGroup('readonly', undefined, [entry], owner, { visibility: 'public' });
+    await expect(create('alice')).resolves.toBeNull();
+    mockUserContextService.getCurrentUser.mockReturnValue({ username: 'admin', isAdmin: true });
+    await expect(create('admin')).resolves.toMatchObject({
+      servers: [expect.objectContaining(entry)],
+    });
   });
 
   it('creates private groups by default', async () => {

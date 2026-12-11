@@ -1,4 +1,5 @@
 import type { SkillsDeliveryMode } from '../../types/hostedSkill.js';
+import type { IGroupServerConfig } from '../../types/index.js';
 import {
   Entity,
   Column,
@@ -28,18 +29,7 @@ export class Group {
   skillsDelivery?: SkillsDeliveryMode;
 
   @Column({ type: 'simple-json' })
-  servers: Array<
-    | string
-    | {
-        name: string;
-        alias?: string;
-        preserveToolNames?: boolean;
-        tools?: string[] | 'all';
-        prompts?: string[] | 'all';
-        resources?: string[] | 'all';
-        pinnedTools?: string[];
-      }
-  >;
+  servers: Array<string | IGroupServerConfig>;
 
   @Column({ type: 'varchar', length: 255, nullable: true })
   owner?: string;

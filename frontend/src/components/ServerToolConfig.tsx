@@ -29,6 +29,7 @@ interface ServerToolConfigProps {
   onChange: (value: IGroupServerConfig[]) => void;
   className?: string;
   serverCosts?: ServerCost[];
+  groupOwner?: string;
 }
 
 interface CapabilityItem {
@@ -46,6 +47,7 @@ export const ServerToolConfig: React.FC<ServerToolConfigProps> = ({
   onChange,
   className,
   serverCosts = [],
+  groupOwner,
 }) => {
   const { t } = useTranslation();
   const aliasInputId = React.useId();
@@ -137,6 +139,9 @@ export const ServerToolConfig: React.FC<ServerToolConfigProps> = ({
       ...baseConfig,
       [capability]: selection,
     };
+    if (capability === 'tools' && (selection === 'all' || !selection.length)) {
+      delete nextConfig.publishedServerId;
+    }
     // A deselected tool drops its pin, so selecting it again does not silently re-pin it
     if (capability === 'tools' && Array.isArray(selection) && nextConfig.pinnedTools) {
       nextConfig.pinnedTools = nextConfig.pinnedTools.filter((name) => selection.includes(name));
@@ -297,7 +302,7 @@ export const ServerToolConfig: React.FC<ServerToolConfigProps> = ({
       updateServerCapability(
         serverName,
         capability,
-        nextSelection.length === allItems.length ? 'all' : nextSelection,
+        capability !== 'tools' && nextSelection.length === allItems.length ? 'all' : nextSelection,
       );
       return;
     }
@@ -509,6 +514,41 @@ export const ServerToolConfig: React.FC<ServerToolConfigProps> = ({
                         </div>
                         <p className="text-xs text-[var(--hub-ink-3)]">
                           {t('groups.preserveToolNamesHint')}
+                        </p>
+                      </div>
+                    )}
+                    {groupOwner && server.owner === groupOwner && server.config?.id && (
+                      <div className="space-y-1">
+                        <label className="flex items-center gap-2 text-sm">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(serverConfig?.publishedServerId)}
+                            disabled={
+                              !Array.isArray(serverConfig?.tools) || !serverConfig.tools.length
+                            }
+                            onChange={(event) =>
+                              onChange(
+                                normalizedValue.map((config) =>
+                                  config.name === server.name
+                                    ? {
+                                        ...config,
+                                        publishedServerId: event.target.checked
+                                          ? server.config?.id
+                                          : undefined,
+                                      }
+                                    : config,
+                                ),
+                              )
+                            }
+                          />
+                          {t('groups.publishSelectedTools')}
+                        </label>
+                        <p className="text-xs text-[var(--hub-ink-3)]">
+                          {t(
+                            server.visibility === 'public'
+                              ? 'groups.publicServerToolsHint'
+                              : 'groups.publishSelectedToolsHint',
+                          )}
                         </p>
                       </div>
                     )}

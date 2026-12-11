@@ -1,10 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { validateGroupAccess } from '../utils/groupAccess.js';
+import { publishedGroupTools } from '../utils/groupToolPublication.js';
+import { getNameSeparator } from '../config/index.js';
+import { findToolConfig } from '../utils/toolConfig.js';
+import { getToolPolicy } from './toolPolicyService.js';
+import { pinPersonalKeyServerId } from './personalKeyServerScope.js';
+import type { ServerConfigWithName } from '../dao/ServerDao.js';
 import { IGroup, IGroupServerConfig } from '../types/index.js';
 import {
   broadcastToolListChanged,
   broadcastPromptListChanged,
   broadcastResourceListChanged,
+  getServerByName,
 } from './mcpService.js';
 import { getDataService } from './services.js';
 import { UserContextService } from './userContextService.js';
@@ -41,6 +48,11 @@ export const normalizeGroupServers = (
       name: server.name,
       ...(alias ? { alias } : {}),
       ...(server.preserveToolNames === true ? { preserveToolNames: true } : {}),
+      ...(typeof server.publishedServerId === 'string' &&
+      Array.isArray(server.tools) &&
+      server.tools.length
+        ? { publishedServerId: server.publishedServerId }
+        : {}),
       tools: server.tools || 'all',
       prompts: server.prompts || 'all',
       resources: server.resources || 'all',
@@ -79,37 +91,76 @@ export const canMutateGroup = (group: IGroup): boolean => {
   return group.owner === currentUser.username;
 };
 
-const getVisibleServerNames = async (): Promise<Set<string> | undefined> => {
+const getGroupDirectory = async () => {
   const currentUser = UserContextService.getInstance().getCurrentUser();
   if (!currentUser || currentUser.isAdmin) return undefined;
 
   const servers = await getServerDao().findAll();
-  return new Set(
-    getDataService()
-      .filterData(servers)
-      .map((server) => server.name),
-  );
+  return {
+    visible: new Set<string>(
+      getDataService()
+        .filterData(servers)
+        .map((server) => server.name),
+    ),
+    byName: new Map(servers.map((server) => [server.name, server])),
+  };
 };
 
 // Filter nested entries without mutating the persisted group. Apply on every API response.
 export const presentGroup = async (
   group: IGroup,
-  visibleServerNames?: Set<string>,
+  directory?: Awaited<ReturnType<typeof getGroupDirectory>>,
 ): Promise<IGroup> => {
   const currentUser = UserContextService.getInstance().getCurrentUser();
   if (!currentUser || currentUser.isAdmin) return group;
-  const visible = visibleServerNames ?? (await getVisibleServerNames()) ?? new Set<string>();
+  const catalog = directory ?? (await getGroupDirectory());
+  const members: Array<string | IGroupServerConfig> = [];
+  for (const entry of group.servers ?? []) {
+    if (catalog?.visible.has(typeof entry === 'string' ? entry : entry.name)) {
+      members.push(entry);
+    } else if (typeof entry !== 'string') {
+      const server = catalog?.byName.get(entry.name);
+      const selected = publishedGroupTools(group, entry, server);
+      if (selected) {
+        const policy = await getToolPolicy(group.name, group.id);
+        const runtimeNames = (getServerByName(entry.name)?.tools ?? []).map((tool) => tool.name);
+        const tools: string[] = [];
+        for (const name of selected) {
+          const runtimeName = `${entry.name}${getNameSeparator()}${name}`;
+          if (
+            findToolConfig(server?.tools, entry.name, runtimeName, runtimeNames)?.enabled === false
+          )
+            continue;
+          if (
+            !policy.active ||
+            (await policy.authorizeAsync(entry.name, name, false, 'tool.discover')).decision ===
+              'allow'
+          )
+            tools.push(name);
+        }
+        if (!tools.length) continue;
+        members.push({
+          name: entry.name,
+          publishedServerId: entry.publishedServerId,
+          alias: entry.alias,
+          preserveToolNames: entry.preserveToolNames,
+          tools,
+          prompts: [],
+          resources: [],
+        });
+      }
+    }
+  }
   return {
     ...group,
-    servers: (group.servers || []).filter((entry) =>
-      visible.has(typeof entry === 'string' ? entry : entry.name),
-    ) as IGroup['servers'],
+    servers: members as IGroup['servers'],
   };
 };
 
 // Replacement edits affect only servers the caller can see. Hidden entries remain unchanged.
 const mergeVisibleServers = async (
   servers: IGroup['servers'],
+  groupOwner: string | undefined,
   existing: IGroup['servers'] = [],
 ): Promise<IGroupServerConfig[]> => {
   const allServers = await getServerDao().findAll();
@@ -120,6 +171,25 @@ const mergeVisibleServers = async (
   );
   const requested = normalizeGroupServers(servers).filter((server) => visible.has(server.name));
   const currentUser = UserContextService.getInstance().getCurrentUser();
+  const byName = new Map<string, ServerConfigWithName>(allServers.map((s) => [s.name, s]));
+  for (const entry of requested) {
+    if (!entry.publishedServerId) continue;
+    const server = byName.get(entry.name);
+    if (
+      !groupOwner ||
+      !server?.id ||
+      groupOwner !== server.owner ||
+      !(currentUser?.isAdmin || currentUser?.username === groupOwner) ||
+      entry.publishedServerId !== server.id
+    ) {
+      throw new Error(
+        'Sharing selected tools requires the same group and server owner and a current server ID',
+      );
+    }
+    const pinned = await pinPersonalKeyServerId({ name: server.name, id: server.id });
+    if (!pinned) throw new Error('Unable to pin the published server identity');
+    entry.publishedServerId = pinned;
+  }
   if (!currentUser || currentUser.isAdmin) return requested;
   return [
     ...normalizeGroupServers(existing).filter((server) => !visible.has(server.name)),
@@ -133,8 +203,8 @@ export const getAllGroups = async (): Promise<IGroup[]> => {
   const groups = await groupDao.findAll();
   const dataService = getDataService();
   const visibleGroups = dataService.filterData ? dataService.filterData(groups) : groups;
-  const visibleServerNames = await getVisibleServerNames();
-  return Promise.all(visibleGroups.map((group) => presentGroup(group, visibleServerNames)));
+  const directory = await getGroupDirectory();
+  return Promise.all(visibleGroups.map((group) => presentGroup(group, directory)));
 };
 
 // Get group by ID or name
@@ -177,7 +247,7 @@ export const createGroup = async (
       return null;
     }
 
-    const validServers = await mergeVisibleServers(servers);
+    const validServers = await mergeVisibleServers(servers, owner || 'admin');
     if (hasDuplicateExposedServerName(validServers)) {
       return null;
     }
@@ -226,7 +296,11 @@ export const updateGroup = async (id: string, data: Partial<IGroup>): Promise<IG
 
     // If servers array is provided, validate server existence and normalize format
     if (data.servers) {
-      const servers = await mergeVisibleServers(data.servers, existingGroup.servers);
+      const servers = await mergeVisibleServers(
+        data.servers,
+        existingGroup.owner,
+        existingGroup.servers,
+      );
       data = { ...data, servers };
       if (hasDuplicateExposedServerName(servers)) {
         return null;
@@ -265,7 +339,11 @@ export const updateGroupServers = async (
       return null;
     }
 
-    const validServers = await mergeVisibleServers(servers, existingGroup.servers);
+    const validServers = await mergeVisibleServers(
+      servers,
+      existingGroup.owner,
+      existingGroup.servers,
+    );
     if (hasDuplicateExposedServerName(validServers)) {
       return null;
     }
@@ -431,6 +509,7 @@ export const updateServerToolsInGroup = async (
     // a tool that is no longer selected loses its pin
     const serverConfig = normalizedServers[serverIndex];
     serverConfig.tools = tools;
+    if (!Array.isArray(tools) || !tools.length) delete serverConfig.publishedServerId;
     if (Array.isArray(tools) && serverConfig.pinnedTools) {
       const pinnedTools = serverConfig.pinnedTools.filter((toolName) => tools.includes(toolName));
       if (pinnedTools.length > 0) {
