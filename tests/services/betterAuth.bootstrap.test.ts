@@ -13,6 +13,7 @@ const runtimeConfig = {
   providers: {
     google: { enabled: false },
     github: { enabled: false },
+    feishu: { enabled: false },
     oidc: {
       enabled: true,
       providerId: 'local-oidc',
@@ -32,6 +33,7 @@ const disabledRuntimeConfig = {
   providers: {
     google: { enabled: false },
     github: { enabled: false },
+    feishu: { enabled: false },
     oidc: {
       enabled: false,
       providerId: 'oidc',

@@ -1,5 +1,6 @@
 import { betterAuth, BetterAuthOptions } from 'better-auth';
 import { genericOAuth } from 'better-auth/plugins';
+import type { GenericOAuthConfig } from 'better-auth/plugins/generic-oauth';
 import { PostgresDialect } from 'kysely';
 import { Pool } from 'pg';
 import defaultConfig, { loadSettings } from './config/index.js';
@@ -11,6 +12,7 @@ import {
 import { getCachedSystemConfig, isDatabaseModeEnabled } from './utils/systemConfigCache.js';
 import { logger } from './utils/logger.js';
 import { normalizeOidcLogoutRedirectUrl } from './utils/oidcLogoutRedirect.js';
+import { feishuLoginProvider, getFeishuCredentials } from './services/feishuLogin.js';
 
 const resolveSystemConfig = () => {
   const cachedSystemConfig = getCachedSystemConfig();
@@ -28,7 +30,7 @@ const resolveSystemConfig = () => {
 const systemConfig = resolveSystemConfig();
 const runtimeConfig = resolveBetterAuthRuntimeConfig(systemConfig);
 const socialProviders: Record<string, { clientId: string; clientSecret: string }> = {};
-const plugins: any[] = [];
+const oauthProviders: GenericOAuthConfig[] = [];
 // The providers this auth instance can sign in with; fixed for the process lifetime
 export const registeredSsoProviders: SsoProviderName[] = [];
 if (
@@ -62,36 +64,39 @@ if (
   const postLogoutRedirectURI = normalizeOidcLogoutRedirectUrl(
     systemConfig?.auth?.betterAuth?.providers?.oidc?.logoutRedirectUrl,
   );
-  plugins.push(
-    genericOAuth({
-      config: [
-        {
-          providerId: runtimeConfig.providers.oidc.providerId,
-          discoveryUrl: runtimeConfig.providers.oidc.discoveryUrl,
-          postLogoutRedirectURI,
-          clientId: process.env.OIDC_CLIENT_ID,
-          clientSecret: process.env.OIDC_CLIENT_SECRET,
-          scopes: runtimeConfig.providers.oidc.scopes,
-          pkce: runtimeConfig.providers.oidc.pkce,
-          prompt: runtimeConfig.providers.oidc.prompt,
-          // Some OIDC issuers (e.g. self-hosted GitLab < 16.0) do not include
-          // a `name` claim in the ID token; better-auth only exposes it via
-          // the userinfo endpoint, which it skips whenever an id_token is
-          // present. Synthesize a display name from the remaining claims so
-          // that sign-in succeeds for such issuers.
-          mapProfileToUser: (profile) => ({
-            name:
-              (typeof profile.name === 'string' && profile.name) ||
-              (typeof profile.nickname === 'string' && profile.nickname) ||
-              (typeof profile.preferred_username === 'string' && profile.preferred_username) ||
-              (typeof profile.email === 'string' && profile.email.split('@')[0]) ||
-              `oidc-${String(profile.id ?? profile.sub ?? '')}`,
-          }),
-        },
-      ],
+  oauthProviders.push({
+    providerId: runtimeConfig.providers.oidc.providerId,
+    discoveryUrl: runtimeConfig.providers.oidc.discoveryUrl,
+    postLogoutRedirectURI,
+    clientId: process.env.OIDC_CLIENT_ID,
+    clientSecret: process.env.OIDC_CLIENT_SECRET,
+    scopes: runtimeConfig.providers.oidc.scopes,
+    pkce: runtimeConfig.providers.oidc.pkce,
+    prompt: runtimeConfig.providers.oidc.prompt,
+    // Some OIDC issuers (e.g. self-hosted GitLab < 16.0) do not include
+    // a `name` claim in the ID token; better-auth only exposes it via
+    // the userinfo endpoint, which it skips whenever an id_token is
+    // present. Synthesize a display name from the remaining claims so
+    // that sign-in succeeds for such issuers.
+    mapProfileToUser: (profile) => ({
+      name:
+        (typeof profile.name === 'string' && profile.name) ||
+        (typeof profile.nickname === 'string' && profile.nickname) ||
+        (typeof profile.preferred_username === 'string' && profile.preferred_username) ||
+        (typeof profile.email === 'string' && profile.email.split('@')[0]) ||
+        `oidc-${String(profile.id ?? profile.sub ?? '')}`,
     }),
-  );
+  });
   registeredSsoProviders.push('oidc');
+}
+
+const feishuCredentials = getFeishuCredentials();
+if (runtimeConfig.providers.feishu.enabled && feishuCredentials) {
+  if (oauthProviders.some((provider) => provider.providerId === 'feishu')) {
+    throw new Error('Feishu login and generic OIDC must have distinct provider IDs');
+  }
+  oauthProviders.push(feishuLoginProvider(feishuCredentials));
+  registeredSsoProviders.push('feishu');
 }
 
 const trimTrailingSlashes = (value: string): string => {
@@ -170,7 +175,7 @@ const authOptions: BetterAuthOptions = {
       ],
     },
   },
-  plugins,
+  plugins: oauthProviders.length ? [genericOAuth({ config: oauthProviders })] : [],
   socialProviders,
   trustedOrigins: runtimeConfig.trustedOrigins,
   logger: {

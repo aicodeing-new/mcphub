@@ -252,6 +252,7 @@ export interface BetterAuthConfig {
   providers?: {
     google?: BetterAuthProviderToggle;
     github?: BetterAuthProviderToggle;
+    feishu?: BetterAuthProviderToggle;
     oidc?: BetterAuthOidcProviderConfig;
   };
 }

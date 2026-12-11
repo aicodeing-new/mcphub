@@ -235,7 +235,19 @@ export const BetterAuthSection: React.FC<BetterAuthSectionProps> = ({
             </p>
           </div>
 
-          <div className="grid gap-3 md:grid-cols-3">
+          <div className="grid gap-3 md:grid-cols-2">
+            <SettingsToggleRow
+              id="better-auth-feishu"
+              label={t('auth.feishu')}
+              description={t('settings.betterAuthFeishuDescription')}
+              checked={betterAuthConfig.providers.feishu.enabled}
+              disabled={busy}
+              onCheckedChange={(checked) =>
+                void updateBetterAuthConfigBatch({
+                  providers: { ...betterAuthConfig.providers, feishu: { enabled: checked } },
+                })
+              }
+            />
             <SettingsToggleRow
               id="better-auth-google"
               label="Google"

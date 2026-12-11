@@ -41,7 +41,7 @@ Claude Code、Cursor、Cherry Studio、OpenWebUI、その他 MCP 互換アプリ
 - **ユーザーごとのクレデンシャル** ⭐ - 個人キーを共有サーバー1台にひも付け、暗号化ストレージと分離された stdio ランタイムで管理（[詳細](docs/features/per-user-credentials.mdx)）
 - **認証とアクセス制御** - OAuth 2.0、ベアラーキー、パスキー、サーバー／グループの表示制御でアクセスを管理
 - **OAuth 2.0 対応** ⭐ - セキュアな認証のためのクライアント／サーバー両モード（[詳細](https://docs.mcphub.app/features/oauth)）
-- **ソーシャルログイン** - Better Auth 連携による GitHub／Google ログイン（Database Mode が必要）
+- **ソーシャルログイン** - Better Auth 連携による GitHub／Google／Feishu ログイン（Database Mode が必要）
 - **サーバーとグループの管理** - サーバーをグループに整理し、表示を管理し、Tool／Prompt／Resource の公開範囲を制御
 
 ### 安心の運用
@@ -180,7 +180,7 @@ pnpm dev
 - **バックエンド**: Node.js、Express、TypeScript（ESM）
 - **フロントエンド**: React、Vite、Tailwind CSS
 - **ストレージ**: デフォルトはファイルベースの `mcp_settings.json`。Smart Routing 用に TypeORM + pgvector で PostgreSQL も可
-- **認証**: ローカルアカウント向け JWT + bcrypt、任意でパスキー（WebAuthn）。ベアラーキー。組み込み OAuth 2.0 サーバー（`@node-oauth/oauth2-server`）。GitHub/Google ログイン向けに Better Auth（任意）
+- **認証**: ローカルアカウント向け JWT + bcrypt、任意でパスキー（WebAuthn）。ベアラーキー。組み込み OAuth 2.0 サーバー（`@node-oauth/oauth2-server`）。GitHub/Google/Feishu ログイン向けに Better Auth（任意）
 - **プロトコル**: Model Context Protocol SDK
 
 ## 🏢 本番サポート

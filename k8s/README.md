@@ -35,6 +35,12 @@ schema 准备模板，不应在每个服务 Pod 的 initContainer 中执行。
 执行前备份数据库，确保只运行一个 setup Job，并确认适当的维护策略。
 不要把整个目录作为日常更新入口，以免误运行 schema Job 或旧版 Deployment。
 
+## 飞书企业登录
+
+使用包含本仓库飞书登录改动的镜像。在飞书后台将企业自建网页应用的可用范围设为目标员工，登记回调 `https://mcphub.magikcloud.cn/api/auth/better/callback/feishu`。在 `mcphub` 命名空间准备 `mcphub-feishu-login` Secret，包括 `FEISHU_APP_ID`、轮换后的 `FEISHU_APP_SECRET`、企业 `FEISHU_TENANT_KEY` 和所有副本共用的 `BETTER_AUTH_SECRET`（至少 32 字符的随机值）。
+
+部署配置示例见 [feishu-login.patch.yaml](examples/feishu-login.patch.yaml)。这是用于 `deployment/mcphub-db` 的 strategic merge patch。先在预发布环境验证员工登录、管理员访问和两个团队的个人 Key。管理员在「用户」里分配用户组，再将 MCP 服务和分组共享给相应用户组。启用仅 SSO 登录之前，先确认有可登录的 SSO 管理员。
+
 ## 旧文件模式
 
 `legacy-deployment.yaml` 保留旧文件模式部署，副本数为 0，初始化命令仅在配置文件

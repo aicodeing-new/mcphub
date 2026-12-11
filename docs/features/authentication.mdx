@@ -166,7 +166,7 @@ When `systemConfig.oauthServer.enabled` is `true`, MCPHub exposes an OAuth 2.0 /
 
 OAuth access tokens issued here authenticate MCP transport requests and `/oauth/userinfo`. They are not dashboard API credentials and are rejected on `/api/*`; use a dashboard JWT, Better Auth session, configured forward auth, or a system all-access bearer key for management.
 
-## Better Auth (GitHub / Google / local OIDC)
+## Better Auth (GitHub / Google / Feishu / local OIDC)
 
 <Warning>
   **Upgrading from MCPHub v1.1.14 or earlier:** Better Auth 1.7 uses `/sign-in/social` for generic OIDC login and changes the provider callback from `/oauth2/callback/<providerId>` to `/callback/<providerId>`. Add the new exact redirect URI to your identity provider before upgrading: `<public MCPHub URL><Better Auth basePath>/callback/<providerId>`. With the default mount and provider ID, this is `https://mcphub.example.com/api/auth/better/callback/oidc`. Include any installation `BASE_PATH` and custom `BETTER_AUTH_BASE_PATH`. Keep the old URI allowed while older instances remain in service. This is the identity provider callback, not the dashboard destination after login.
@@ -220,6 +220,12 @@ If the dashboard runs behind a different public origin, set `BETTER_AUTH_TRUSTED
 When enabled, Better Auth mounts at `${BASE_PATH}${betterAuthConfig.basePath}` (default `/api/auth/better`). `BETTER_AUTH_BASE_PATH` overrides the stored `betterAuth.basePath` value at startup. A valid Better Auth session cookie counts as authentication for the dashboard API.
 
 MCPHub binds Better Auth sessions to local users strictly by the session's `ssoUserId` (Better Auth `user.id`). Existing accounts are **never** adopted or linked by matching email or username, so an SSO identity cannot take over a local `admin`, regular local, forward-auth, or other SSO account. When auto-creation is enabled (the default) and the `ssoUserId` is not yet bound, MCPHub chooses the new username from `email ?? name ?? id` and creates a **non-admin** local user; if that username or email already belongs to another account, login fails closed and is rejected without modifying the existing user. When `BETTER_AUTH_DISABLE_AUTO_CREATE` (`systemConfig.auth.betterAuth.disableAutoCreate`) is `true`, any unbound SSO identity is rejected even if its email or name matches an existing local user. Admin status is granted only on the bound local user record (for example, by promoting the auto-created SSO user from the dashboard). `BETTER_AUTH_OIDC_TRUST_EMAIL` governs only Better Auth's internal provider account linking and does not bypass MCPHub's `ssoUserId`-only binding.
+
+### Feishu enterprise login
+
+Create an internal Feishu web application, limit its availability to the intended employees, and register the exact HTTPS redirect URI. With the default mount the path is `/api/auth/better/callback/feishu`. Set `BETTER_AUTH_URL` to the public installation URL, provision `FEISHU_APP_ID`, `FEISHU_APP_SECRET` and the company's `FEISHU_TENANT_KEY`, and give all replicas the same persistent `BETTER_AUTH_SECRET`. Enable Feishu in Settings → Better Auth or set `BETTER_AUTH_FEISHU_ENABLED=true`, then restart the hub. Keep the generic OIDC provider ID distinct from `feishu`. [Feishu web login guide](https://open.feishu.cn/document/ukTMukTMukTM/uETOwYjLxkDM24SM5AjN)
+
+Each login checks the organization returned by Feishu's user information endpoint. The hub uses the Feishu user access token only to retrieve the identity during that login. The provider account is bound to the application, tenant and immutable `open_id`. If Feishu supplies a work email it can be used for the new local username. Otherwise the hub uses a stable address under `feishu.invalid`. New users are ordinary members. Assign their MCPHub user groups separately. When an employee leaves, remove their Feishu access, suspend their MCPHub account, and revoke their personal keys.
 
 ### SSO-only sign-in
 

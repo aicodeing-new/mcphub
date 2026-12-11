@@ -48,6 +48,14 @@ describe('server configuration environment boundary', () => {
     expect((await getServerEnvironment(expanded)).HUB_SECRET).toBeUndefined();
   });
 
+  it('keeps dashboard sign-in secrets out of trusted server environments', async () => {
+    process.env.FEISHU_APP_SECRET = 'test-feishu-secret';
+    process.env.BETTER_AUTH_SECRET = 'test-session-secret';
+    const env = await getServerEnvironment({ owner: 'admin' });
+    expect(env.FEISHU_APP_SECRET).toBeUndefined();
+    expect(env.BETTER_AUTH_SECRET).toBeUndefined();
+  });
+
   it.each(['admin', undefined])('preserves trusted process expansion for %s', async (owner) => {
     expect(
       (await expandServerConfig({ owner, headers: { Secret: '${HUB_SECRET}' } })).headers.Secret,

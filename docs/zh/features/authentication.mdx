@@ -51,7 +51,7 @@ Dashboard JWT、[通行密钥](#通行密钥passkey) 和 MCPHub 内置 OAuth 授
 - **存储：** 文件模式将通行密钥保存在 `<设置文件>.passkeys.json` 中（仅所有者可读写），不写入 `mcp_settings.json`，也不包含在配置导出中。数据库模式使用 `user_passkeys` 表；若 `DB_SYNCHRONIZE=false`，升级前请先执行 `docs/migrations/0008-passkeys.sql`。从文件模式迁移到数据库模式时，通行密钥会随用户一起迁移。
 - **限流：** 签发登录挑战受 `PASSKEY_RATE_LIMIT_MAX` / `PASSKEY_RATE_LIMIT_WINDOW_MS` 限制（默认每 15 分钟 100 次）。失败的通行密钥登录和失败的密码确认计入登录限流（`AUTH_RATE_LIMIT_MAX`）。
 
-## Better Auth（GitHub / Google / 本地 OIDC）
+## Better Auth（GitHub / Google / 飞书 / 本地 OIDC）
 
 <Warning>
   **从 MCPHub v1.1.14 或更早版本升级：** Better Auth 1.7 将通用 OIDC 登录入口改为 `/sign-in/social`，Provider 回调路径从 `/oauth2/callback/<providerId>` 改为 `/callback/<providerId>`。升级前请在身份提供商中添加新的完整重定向 URI：`<MCPHub 公开地址><Better Auth basePath>/callback/<providerId>`。使用默认挂载路径和 Provider ID 时为 `https://mcphub.example.com/api/auth/better/callback/oidc`。请包含安装使用的 `BASE_PATH` 及自定义 `BETTER_AUTH_BASE_PATH`。旧实例仍在运行时，请同时保留旧 URI。这是身份提供商返回 MCPHub 的回调地址，并非登录完成后的仪表盘跳转地址。
@@ -123,6 +123,12 @@ MCPHub 严格仅按会话的 `ssoUserId`（Better Auth `user.id`）将 Better Au
 如果计算出的 `username` 或 `email` 已被其他账户占用，登录会以失败关闭（fail-closed）方式被拒绝，不会修改或返回已有账户。当 `BETTER_AUTH_DISABLE_AUTO_CREATE`（`systemConfig.auth.betterAuth.disableAutoCreate`）为 `true` 时，所有未绑定的 SSO 身份都会被拒绝，即使其邮箱或名称与已有本地用户一致。
 
 > OIDC / GitHub / Google 登录都不会自动授予管理员权限；管理员权限仅来自已绑定本地用户记录本身（例如由管理员在控制台中提升该自动创建的 SSO 用户）。`BETTER_AUTH_OIDC_TRUST_EMAIL` 仅控制 Better Auth 内部的提供商账户关联，不会绕过 MCPHub 严格的 `ssoUserId` 绑定规则。
+
+### 飞书企业登录
+
+在飞书创建企业自建网页应用，将可用范围设为目标员工，并登记完整的 HTTPS 回调地址。默认回调路径是 `/api/auth/better/callback/feishu`。在服务端配置公网安装地址 `BETTER_AUTH_URL`、`FEISHU_APP_ID`、`FEISHU_APP_SECRET` 和本企业的 `FEISHU_TENANT_KEY`，所有副本共用持久化的 `BETTER_AUTH_SECRET`。在「设置 → Better Auth」中启用飞书，或设置 `BETTER_AUTH_FEISHU_ENABLED=true`，然后重启服务。通用 OIDC 提供方应使用与 `feishu` 不同的 ID。[飞书网页登录文档](https://open.feishu.cn/document/ukTMukTMukTM/uETOwYjLxkDM24SM5AjN)
+
+每次登录均校验飞书用户信息返回的企业标识。飞书用户访问令牌仅用于当次读取身份信息。提供方账户按应用、企业和稳定的 `open_id` 绑定。首次建号时优先使用飞书返回的企业邮箱，缺少企业邮箱时使用 `feishu.invalid` 域下的稳定标识。新账号为普通成员，管理员需另行分配 MCPHub 用户组。员工离职时，应移除其飞书应用权限、停用 MCPHub 账号，并撤销其个人 Key。
 
 ### 仅允许 SSO 登录
 

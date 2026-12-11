@@ -2833,6 +2833,7 @@ export const updateSystemConfig = async (req: Request, res: Response): Promise<v
         (auth.betterAuth.providers &&
           (typeof auth.betterAuth.providers.google?.enabled === 'boolean' ||
             typeof auth.betterAuth.providers.github?.enabled === 'boolean' ||
+            typeof auth.betterAuth.providers.feishu?.enabled === 'boolean' ||
             (auth.betterAuth.providers.oidc &&
               (typeof auth.betterAuth.providers.oidc.enabled === 'boolean' ||
                 typeof auth.betterAuth.providers.oidc.providerId === 'string' ||
@@ -3557,6 +3558,9 @@ export const updateSystemConfig = async (req: Request, res: Response): Promise<v
       }
 
       if (auth.betterAuth.providers) {
+        if (typeof auth.betterAuth.providers.feishu?.enabled === 'boolean') {
+          providersTarget.feishu = { enabled: auth.betterAuth.providers.feishu.enabled };
+        }
         if (typeof auth.betterAuth.providers.google?.enabled === 'boolean') {
           providersTarget.google = {
             ...(providersTarget.google || {}),

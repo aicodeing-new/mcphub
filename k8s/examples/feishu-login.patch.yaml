@@ -1,0 +1,31 @@
+# Strategic merge patch for deployment/mcphub-db on a build with Feishu support.
+spec:
+  template:
+    spec:
+      containers:
+        - name: mcphub
+          env:
+            - name: BETTER_AUTH_ENABLED
+              value: "true"
+            - name: BETTER_AUTH_FEISHU_ENABLED
+              value: "true"
+            - name: BETTER_AUTH_GOOGLE_ENABLED
+              value: "false"
+            - name: BETTER_AUTH_GITHUB_ENABLED
+              value: "false"
+            - name: BETTER_AUTH_OIDC_ENABLED
+              value: "false"
+            - name: BETTER_AUTH_URL
+              value: https://mcphub.magikcloud.cn
+            - name: FEISHU_APP_ID
+              valueFrom:
+                secretKeyRef: { name: mcphub-feishu-login, key: FEISHU_APP_ID }
+            - name: FEISHU_TENANT_KEY
+              valueFrom:
+                secretKeyRef: { name: mcphub-feishu-login, key: FEISHU_TENANT_KEY }
+            - name: FEISHU_APP_SECRET
+              valueFrom:
+                secretKeyRef: { name: mcphub-feishu-login, key: FEISHU_APP_SECRET }
+            - name: BETTER_AUTH_SECRET
+              valueFrom:
+                secretKeyRef: { name: mcphub-feishu-login, key: BETTER_AUTH_SECRET }

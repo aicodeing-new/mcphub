@@ -14,7 +14,7 @@ import LanguageSwitch from '@/components/ui/LanguageSwitch';
 import GitHubIcon from '@/components/icons/GitHubIcon';
 import DefaultPasswordWarningModal from '@/components/ui/DefaultPasswordWarningModal';
 
-type SocialProvider = 'google' | 'github' | 'oidc';
+type SocialProvider = 'google' | 'github' | 'oidc' | 'feishu';
 type AlternativeSignIn = SocialProvider | 'passkey';
 
 const sanitizeReturnUrl = (value: string | null): string | null => {
@@ -48,6 +48,7 @@ const LoginPage: React.FC = () => {
   const [passwordLoginDisabled, setPasswordLoginDisabled] = useState(false);
   const [socialProviders, setSocialProviders] = useState({
     google: false,
+    feishu: false,
     github: false,
     oidc: false,
   });
@@ -123,13 +124,14 @@ const LoginPage: React.FC = () => {
       setAllowRegistration(publicConfig.allowRegistration === true);
       const betterAuth = publicConfig.betterAuth;
       if (!betterAuth?.enabled) {
-        setSocialProviders({ google: false, github: false, oidc: false });
+        setSocialProviders({ google: false, github: false, oidc: false, feishu: false });
         return;
       }
       setBetterAuthBasePath(betterAuth.basePath);
       setPasswordLoginDisabled(betterAuth.disablePasswordLogin === true);
       setOidcProviderId(betterAuth.providers?.oidc?.providerId || 'oidc');
       setSocialProviders({
+        feishu: betterAuth.providers?.feishu?.enabled === true,
         google: betterAuth.providers?.google?.enabled === true,
         github: betterAuth.providers?.github?.enabled === true,
         oidc: betterAuth.providers?.oidc?.enabled === true,
@@ -181,9 +183,9 @@ const LoginPage: React.FC = () => {
     setSocialError(null);
     setSocialLoading(provider);
     try {
-      if (provider === 'oidc') {
+      if (provider === 'oidc' || provider === 'feishu') {
         await startOidcLogin({
-          providerId: oidcProviderId,
+          providerId: provider === 'feishu' ? 'feishu' : oidcProviderId,
           callbackURL: returnUrl || getAppRootPath(),
           errorCallbackURL: `${getBasePath()}/login`,
           basePathOverride: betterAuthBasePath,
@@ -235,7 +237,7 @@ const LoginPage: React.FC = () => {
   // Passkeys belong to local accounts, so they follow the password sign-in policy.
   const showPasskey = passkeySupport && !passwordLoginDisabled && !registering;
   const showAlternatives =
-    showPasskey || socialProviders.google || socialProviders.github || socialProviders.oidc;
+    showPasskey || Object.values(socialProviders).some(Boolean);
 
   const handleCloseWarning = () => {
     setShowDefaultPasswordWarning(false);
@@ -501,6 +503,19 @@ const LoginPage: React.FC = () => {
                       {socialLoading === 'passkey'
                         ? t('auth.loggingIn')
                         : t('auth.loginWithPasskey')}
+                    </button>
+                  )}
+                  {socialProviders.feishu && (
+                    <button
+                      type="button"
+                      onClick={() => handleSocialLogin('feishu')}
+                      disabled={socialLoading !== null}
+                      className="hub-btn w-full justify-center"
+                      style={{ height: 34 }}
+                    >
+                      {socialLoading === 'feishu'
+                        ? t('auth.loggingIn')
+                        : t('auth.loginWithFeishu')}
                     </button>
                   )}
                   {socialProviders.google && (

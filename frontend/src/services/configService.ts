@@ -57,6 +57,7 @@ export interface SystemConfig {
         google?: {
           enabled?: boolean;
         };
+        feishu?: { enabled?: boolean };
         github?: {
           enabled?: boolean;
         };
@@ -85,6 +86,7 @@ interface BetterAuthConfig {
     google?: {
       enabled?: boolean;
     };
+    feishu?: { enabled?: boolean };
     github?: {
       enabled?: boolean;
     };

@@ -13,7 +13,10 @@ export const getServerEnvironment = async (
 ): Promise<Record<string, string>> => {
   const trusted =
     !config.owner || (await getUserDao().findByUsername(config.owner))?.isAdmin === true;
-  const source = trusted ? process.env : {};
+  const source = trusted ? { ...process.env } : {};
+  // The dashboard's OAuth client and session signing secrets belong only to the hub.
+  delete source.FEISHU_APP_SECRET;
+  delete source.BETTER_AUTH_SECRET;
   return {
     ...(source as Record<string, string>),
     ...(hasCredentialTemplate(config) ? config.env : replaceEnvVars(config.env || {}, source)),

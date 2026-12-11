@@ -78,6 +78,7 @@ const getDefaultBetterAuthConfig = (): BetterAuthConfig => ({
   trustedOrigins: [],
   disablePasswordLogin: false,
   providers: {
+    feishu: { enabled: false },
     google: {
       enabled: true,
     },
@@ -117,6 +118,9 @@ const normalizeBetterAuthConfig = (config?: Partial<BetterAuthConfig>): BetterAu
     trustedOrigins: normalizeStringArray(config?.trustedOrigins, defaults.trustedOrigins),
     disablePasswordLogin: config?.disablePasswordLogin ?? defaults.disablePasswordLogin,
     providers: {
+      feishu: {
+        enabled: config?.providers?.feishu?.enabled ?? defaults.providers.feishu.enabled,
+      },
       google: {
         enabled: config?.providers?.google?.enabled ?? defaults.providers.google.enabled,
       },

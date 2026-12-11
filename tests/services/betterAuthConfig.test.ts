@@ -7,6 +7,10 @@ const BETTER_AUTH_ENV_KEYS = [
   'BETTER_AUTH_TRUSTED_ORIGINS',
   'BETTER_AUTH_URL',
   'BETTER_AUTH_GOOGLE_ENABLED',
+  'BETTER_AUTH_FEISHU_ENABLED',
+  'FEISHU_APP_ID',
+  'FEISHU_APP_SECRET',
+  'FEISHU_TENANT_KEY',
   'BETTER_AUTH_GITHUB_ENABLED',
   'BETTER_AUTH_OIDC_ENABLED',
   'BETTER_AUTH_OIDC_PROVIDER_ID',
@@ -50,6 +54,26 @@ describe('betterAuthConfig', () => {
 
   afterAll(() => {
     process.env = originalEnv;
+  });
+
+  it('only advertises Feishu with a configured company tenant and never returns credentials', async () => {
+    const { getBetterAuthRuntimeConfig, setMountedSsoProviders } = await import(
+      '../../src/services/betterAuthConfig.js'
+    );
+    Object.assign(process.env, {
+      BETTER_AUTH_FEISHU_ENABLED: 'true',
+      BETTER_AUTH_DISABLE_PASSWORD_LOGIN: 'true',
+      FEISHU_APP_ID: 'test-app',
+      FEISHU_APP_SECRET: 'dummy-app-secret',
+    });
+    expect((await getBetterAuthRuntimeConfig()).providers.feishu.enabled).toBe(false);
+    process.env.FEISHU_TENANT_KEY = 'test-organization';
+    expect((await getBetterAuthRuntimeConfig()).disablePasswordLogin).toBe(false);
+    setMountedSsoProviders(['feishu']);
+    const runtime = await getBetterAuthRuntimeConfig();
+    expect(runtime.providers.feishu).toEqual({ enabled: true });
+    expect(runtime.disablePasswordLogin).toBe(true);
+    expect(JSON.stringify(runtime)).not.toMatch(/dummy-app-secret|test-organization/);
   });
 
   describe('disablePasswordLogin', () => {
@@ -167,6 +191,7 @@ describe('betterAuthConfig', () => {
       disableAutoCreate: false,
       disablePasswordLogin: false,
       providers: {
+        feishu: { enabled: false },
         google: {
           enabled: false,
         },
@@ -213,6 +238,7 @@ describe('betterAuthConfig', () => {
       disableAutoCreate: false,
       disablePasswordLogin: false,
       providers: {
+        feishu: { enabled: false },
         google: {
           enabled: false,
         },
@@ -262,6 +288,7 @@ describe('betterAuthConfig', () => {
       disableAutoCreate: false,
       disablePasswordLogin: false,
       providers: {
+        feishu: { enabled: false },
         google: {
           enabled: false,
         },
@@ -423,6 +450,7 @@ describe('betterAuthConfig', () => {
       disableAutoCreate: false,
       disablePasswordLogin: false,
       providers: {
+        feishu: { enabled: false },
         google: {
           enabled: false,
         },
@@ -472,6 +500,7 @@ describe('betterAuthConfig', () => {
       disableAutoCreate: false,
       disablePasswordLogin: false,
       providers: {
+        feishu: { enabled: false },
         google: {
           enabled: false,
         },
@@ -534,6 +563,7 @@ describe('betterAuthConfig', () => {
       disableAutoCreate: false,
       disablePasswordLogin: false,
       providers: {
+        feishu: { enabled: false },
         google: {
           enabled: false,
         },

@@ -10,6 +10,7 @@ import {
   resolveStringSetting,
 } from '../utils/settingResolvers.js';
 import { getCachedSystemConfig, isDatabaseModeEnabled } from '../utils/systemConfigCache.js';
+import { getFeishuCredentials } from './feishuLogin.js';
 
 const DEFAULT_BETTER_AUTH_BASE_PATH = '/api/auth/better';
 const DEFAULT_OIDC_SCOPES = ['openid', 'profile', 'email'];
@@ -24,7 +25,7 @@ const VALID_OIDC_PROMPTS = new Set<string>([
   'login consent',
 ]);
 
-export type SsoProviderName = 'google' | 'github' | 'oidc';
+export type SsoProviderName = 'google' | 'github' | 'oidc' | 'feishu';
 
 // SSO providers whose Better Auth handler this process mounted at startup.
 // Providers are registered once, when `src/betterAuth.ts` loads, so one enabled
@@ -51,6 +52,9 @@ export interface BetterAuthRuntimeConfig {
       enabled: boolean;
     };
     github: {
+      enabled: boolean;
+    };
+    feishu: {
       enabled: boolean;
     };
     oidc: {
@@ -201,7 +205,16 @@ export const resolveBetterAuthRuntimeConfig = (
     ) &&
     githubEnvConfigured;
 
-  const anyProviderEnabled = googleEnabled || githubEnabled || oidcEnabled;
+  const feishuEnabled =
+    betterAuthEnabled &&
+    resolveBooleanSetting(
+      process.env.BETTER_AUTH_FEISHU_ENABLED,
+      providerSettings.feishu?.enabled,
+      false,
+    ) &&
+    Boolean(getFeishuCredentials());
+
+  const anyProviderEnabled = googleEnabled || githubEnabled || oidcEnabled || feishuEnabled;
 
   const disableAutoCreate = resolveBooleanSetting(
     process.env.BETTER_AUTH_DISABLE_AUTO_CREATE,
@@ -214,6 +227,7 @@ export const resolveBetterAuthRuntimeConfig = (
   const ssoSignInAvailable =
     (googleEnabled && mountedSsoProviders.has('google')) ||
     (githubEnabled && mountedSsoProviders.has('github')) ||
+    (feishuEnabled && mountedSsoProviders.has('feishu')) ||
     (oidcEnabled && mountedSsoProviders.has('oidc'));
 
   // The env var wins in both directions, so it is also the recovery switch when
@@ -239,6 +253,7 @@ export const resolveBetterAuthRuntimeConfig = (
       github: {
         enabled: githubEnabled,
       },
+      feishu: { enabled: feishuEnabled },
       oidc: {
         enabled: oidcEnabled,
         providerId: oidcProviderId,
