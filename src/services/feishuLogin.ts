@@ -26,12 +26,29 @@ export function feishuLoginProvider({
   tenantKey,
 }: NonNullable<ReturnType<typeof getFeishuCredentials>>): GenericOAuthConfig {
   let appTenantId: string | undefined;
-  const requestToken = async (grant: Record<string, string>): Promise<string> => {
-    const response = await fetch('https://accounts.feishu.cn/oauth/v3/token', {
+  const requestToken = async (
+    grant:
+      | {
+          grant_type: 'authorization_code';
+          code: string;
+          code_verifier: string;
+          redirect_uri: string;
+        }
+      | { grant_type: 'client_credentials' },
+  ): Promise<string> => {
+    const params = { client_id: appId, client_secret: appSecret, ...grant };
+    // Feishu's v1 authorization page pairs S256 with the v2 JSON token endpoint.
+    // The app-only grant used for tenant verification is a separate v3 exchange.
+    const userGrant = grant.grant_type === 'authorization_code';
+    const url = userGrant
+      ? 'https://open.feishu.cn/open-apis/authen/v2/oauth/token'
+      : 'https://accounts.feishu.cn/oauth/v3/token';
+    const response = await fetch(url, {
       method: 'POST',
       redirect: 'error',
       signal: AbortSignal.timeout(10000),
-      body: new URLSearchParams({ client_id: appId, client_secret: appSecret, ...grant }),
+      headers: userGrant ? { 'Content-Type': 'application/json; charset=utf-8' } : undefined,
+      body: userGrant ? JSON.stringify(params) : new URLSearchParams(params),
     });
     const token = await response.json().catch(() => null);
     if (

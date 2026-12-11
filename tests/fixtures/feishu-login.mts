@@ -50,15 +50,23 @@ globalThis.fetch = async (input, init) => {
   const url = String(input);
   assert.equal(init?.redirect, 'error');
   if (url === 'https://accounts.feishu.cn/oauth/v3/token') {
-    const payload = Object.fromEntries(new URLSearchParams(String(init?.body)));
+    assert.ok(init?.body instanceof URLSearchParams);
+    assert.deepEqual(Object.fromEntries(init.body), {
+      client_id: 'test-id',
+      client_secret: 'test-secret',
+      grant_type: 'client_credentials',
+    });
+    appRequests++;
+    if (appUnavailable) return new Response(null, { status: 503 });
+    return Response.json({ access_token: await fixtureToken('home-tenant-id') });
+  }
+  if (url === 'https://open.feishu.cn/open-apis/authen/v2/oauth/token') {
+    assert.equal(new Headers(init?.headers).get('content-type'), 'application/json; charset=utf-8');
+    const payload = JSON.parse(String(init?.body));
+    assert.equal(payload.grant_type, 'authorization_code');
+    assert.equal(payload.code, 'fixture-code');
     assert.equal(payload.client_id, 'test-id');
     assert.equal(payload.client_secret, 'test-secret');
-    if (payload.grant_type === 'client_credentials') {
-      appRequests++;
-      if (appUnavailable) return new Response(null, { status: 503 });
-      return Response.json({ access_token: await fixtureToken('home-tenant-id') });
-    }
-    assert.equal(payload.grant_type, 'authorization_code');
     assert.equal(payload.redirect_uri, callback);
     assert.equal(createHash('sha256').update(payload.code_verifier).digest('base64url'), challenge);
     userToken = await fixtureToken(userTenantId);
