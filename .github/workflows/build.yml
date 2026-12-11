@@ -2,11 +2,59 @@ name: Build
 
 on:
   push:
-    tags: ['v*.*.*']
+    tags:
+      - 'v*.*.*'
+      # Company images use the MCPHub version and Shanghai build hour (YYYYMMDDHH).
+      - '[0-9]+.[0-9]+.[0-9]+-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'
   workflow_dispatch:
 
 jobs:
+  publish-ghcr:
+    name: Publish dated image to GHCR
+    if: >-
+      github.repository == 'aicodeing-new/mcphub' && github.event_name == 'push' &&
+      github.ref_type == 'tag' && !github.event.deleted && !startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set package version from the image tag
+        run: |
+          jq --arg version "$GITHUB_REF_NAME" '.version = $version' package.json > package.json.tmp
+          mv package.json.tmp package.json
+
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push image
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+          cache-from: type=gha,scope=ghcr-base
+          cache-to: type=gha,scope=ghcr-base,mode=max
+
   build:
+    if: >-
+      github.repository != 'aicodeing-new/mcphub' &&
+      (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     permissions:
       contents: read

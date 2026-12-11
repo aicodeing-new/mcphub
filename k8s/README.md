@@ -8,6 +8,17 @@
 数据库连接、JWT 和凭据加密密钥保存在 `mcphub-runtime-secrets` Secret。
 不要重新生成该 Secret。旧 PVC 保留作迁移前数据副本。
 
+## 构建 GHCR 镜像
+
+在要发布的提交上创建 `版本号-年月日时` 格式的 Git tag，时间使用北京时间。GitHub Actions 用相同的 tag 发布 `ghcr.io/aicodeing-new/mcphub` 的 AMD64 和 ARM64 基础镜像。以下命令发布基于 MCPHub 1.3.10 的改动。
+
+```sh
+mcphub_version=1.3.10
+image_tag="$mcphub_version-$(TZ=Asia/Shanghai date +%Y%m%d%H)"
+git tag "$image_tag" HEAD
+git push origin "refs/tags/$image_tag"
+```
+
 ## 日常滚动更新
 
 修改 `deployment.yaml` 中的镜像后执行：
