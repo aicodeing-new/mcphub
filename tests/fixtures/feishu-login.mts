@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { betterAuth } from 'better-auth';
-import { SignJWT } from 'jose';
 
 const baseURL = 'http://localhost:3000';
 const basePath = '/api/auth/better';
@@ -35,15 +34,13 @@ let tenant: string | undefined;
 let enterpriseEmail: string | undefined;
 let previousUser: string | undefined;
 let challenge: string;
+let directoryRequests = 0;
 let appRequests = 0;
-let userToken: string;
-let userTenantId: string | undefined;
+let openId: string;
+let memberState: 'active' | 'absent' | 'mismatch' | 'frozen' | 'unavailable';
 let appUnavailable = false;
-const fixtureToken = (tid?: string) =>
-  new SignJWT({ client_id: 'test-id', tid })
-    .setProtectedHeader({ alg: 'HS256' })
-    .setExpirationTime('5m')
-    .sign(new TextEncoder().encode('only used by the mock Feishu token endpoint'));
+const userToken = 'opaque-user-token-from-the-code-exchange';
+const appToken = 'separate-read-only-app-token';
 const callback = baseURL + basePath + '/callback/feishu';
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
@@ -55,10 +52,11 @@ globalThis.fetch = async (input, init) => {
       client_id: 'test-id',
       client_secret: 'test-secret',
       grant_type: 'client_credentials',
+      scope: 'contact:contact.base:readonly',
     });
     appRequests++;
     if (appUnavailable) return new Response(null, { status: 503 });
-    return Response.json({ access_token: await fixtureToken('home-tenant-id') });
+    return Response.json({ access_token: appToken });
   }
   if (url === 'https://open.feishu.cn/open-apis/authen/v2/oauth/token') {
     assert.equal(new Headers(init?.headers).get('content-type'), 'application/json; charset=utf-8');
@@ -69,12 +67,29 @@ globalThis.fetch = async (input, init) => {
     assert.equal(payload.client_secret, 'test-secret');
     assert.equal(payload.redirect_uri, callback);
     assert.equal(createHash('sha256').update(payload.code_verifier).digest('base64url'), challenge);
-    userToken = await fixtureToken(userTenantId);
     return Response.json({
       code: 0,
       access_token: userToken,
       refresh_token: 'unused-refresh-token',
       expires_in: 7200,
+    });
+  }
+  if (url.startsWith('https://open.feishu.cn/open-apis/contact/v3/users/')) {
+    directoryRequests++;
+    const memberUrl = new URL(url);
+    assert.equal(memberUrl.pathname, '/open-apis/contact/v3/users/' + encodeURIComponent(openId));
+    assert.equal(memberUrl.search, '?user_id_type=open_id');
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer ' + appToken);
+    if (memberState === 'unavailable') return Response.json({ code: 999 }, { status: 503 });
+    if (memberState === 'absent') return Response.json({ code: 41050 }, { status: 400 });
+    return Response.json({
+      code: 0,
+      data: {
+        user: {
+          open_id: memberState === 'mismatch' ? 'ou_unrelated' : openId,
+          ...(memberState === 'frozen' ? { status: { is_frozen: true } } : {}),
+        },
+      },
     });
   }
   assert.equal(url, 'https://open.feishu.cn/open-apis/authen/v1/user_info');
@@ -83,7 +98,7 @@ globalThis.fetch = async (input, init) => {
     code: 0,
     data: {
       tenant_key: tenant,
-      open_id: 'ou-local',
+      open_id: openId,
       enterprise_email: enterpriseEmail,
       name: 'Team member',
     },
@@ -91,25 +106,33 @@ globalThis.fetch = async (input, init) => {
 };
 try {
   const automatic = !process.env.FEISHU_TENANT_KEY;
-  const cases = [
-    ...(automatic
-      ? [{ org: 'company', tid: 'home-tenant-id', unavailable: true, allow: false }]
-      : []),
-    { org: 'company', tid: 'home-tenant-id', allow: true },
-    { org: 'other', tid: 'external-tenant-id', allow: false },
-    { org: undefined, tid: 'home-tenant-id', allow: false },
+  const cases: {
+    org?: string;
+    openId?: string;
+    member?: typeof memberState;
+    noApp?: boolean;
+    allow: boolean;
+  }[] = [
+    { org: 'company', allow: true },
+    { org: 'other', openId: 'ou_external', member: 'absent', allow: false },
+    { org: undefined, allow: false },
+    { org: 'company', openId: '', allow: false },
     ...(automatic
       ? [
-          { org: 'company', tid: undefined, allow: false },
-          { org: 'company', tid: 'external-tenant-id', allow: false },
+          { org: 'company', noApp: true, allow: false },
+          { org: 'company', member: 'absent' as const, allow: false },
+          { org: 'company', member: 'mismatch' as const, allow: false },
+          { org: 'company', member: 'frozen' as const, allow: false },
+          { org: 'company', member: 'unavailable' as const, allow: false },
         ]
       : []),
-    { org: 'company', tid: 'home-tenant-id', allow: true },
+    { org: 'company', allow: true },
   ];
   for (const scenario of cases) {
     tenant = scenario.org;
-    userTenantId = scenario.tid;
-    appUnavailable = 'unavailable' in scenario && scenario.unavailable === true;
+    openId = scenario.openId ?? 'ou_local';
+    memberState = scenario.member ?? 'active';
+    appUnavailable = scenario.noApp === true;
     const start = await auth.handler(
       new Request(baseURL + basePath + '/sign-in/social', {
         method: 'POST',
@@ -160,7 +183,9 @@ try {
       assert.match(result.headers.get('location')!, /\/login\?error=/);
     }
   }
-  assert.equal(appRequests, automatic ? 2 : 0);
+  const lookups = automatic ? cases.filter((c) => c.org && c.openId !== '').length : 0;
+  assert.equal(appRequests, lookups);
+  assert.equal(directoryRequests, lookups - (automatic ? 1 : 0));
 } finally {
   globalThis.fetch = originalFetch;
 }

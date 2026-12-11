@@ -76,7 +76,7 @@ Provider client credentials remain environment-variable only.
 | `BETTER_AUTH_GITHUB_ENABLED` | Enable or disable the GitHub provider after credentials are present. Defaults to `true`. |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | GitHub OAuth app credentials. |
 | `BETTER_AUTH_FEISHU_ENABLED` | Enable Feishu enterprise login. Defaults to `false`. |
-| `FEISHU_APP_ID` / `FEISHU_APP_SECRET` | Credentials for the Feishu internal app. MCPHub uses them to identify the app’s organization when an employee signs in. |
+| `FEISHU_APP_ID` / `FEISHU_APP_SECRET` | Credentials for the Feishu internal app. By default, MCPHub checks each employee’s membership in the app’s company directory with `contact:contact.base:readonly`. |
 | `FEISHU_TENANT_KEY` | Optional explicit organization identifier. When set, the Feishu user profile must match this value. |
 | `BETTER_AUTH_OIDC_ENABLED` | Enable or disable the generic OIDC provider. Defaults to `false`. |
 | `BETTER_AUTH_OIDC_PROVIDER_ID` | Provider identifier passed to Better Auth's generic OAuth plugin. Defaults to `oidc`. |

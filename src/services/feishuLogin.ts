@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import type { GenericOAuthConfig } from 'better-auth/plugins/generic-oauth';
-import { decodeJwt } from 'jose';
 
 // Only the enabled flag belongs in the public Better Auth configuration.
 export function getFeishuCredentials() {
@@ -10,14 +9,21 @@ export function getFeishuCredentials() {
   return appId && appSecret ? { appId, appSecret, tenantKey } : undefined;
 }
 
-// Only called on access tokens received directly from Feishu's fixed HTTPS token
-// endpoint. The user's token is also checked by Feishu's user-info endpoint.
-function issuedTenantId(token: string, appId: string): string {
-  const claims = decodeJwt(token);
-  if (claims.client_id !== appId || typeof claims.tid !== 'string' || !claims.tid.trim()) {
-    throw new Error('Feishu did not identify the application and tenant');
-  }
-  return claims.tid;
+function feishuError(operation: string, status: number, code: unknown): Error {
+  // Provider descriptions can contain request parameters. Retain only numeric codes.
+  const safeCode = /^\d{1,10}$/.test(String(code ?? '')) ? String(code) : 'unavailable';
+  return new Error(`Feishu ${operation} failed (HTTP ${status}, provider code ${safeCode})`);
+}
+
+function hasFeishuIdentity(
+  data: Record<string, unknown> | null | undefined,
+): data is Record<string, unknown> & { tenant_key: string; open_id: string } {
+  return (
+    typeof data?.tenant_key === 'string' &&
+    !!data.tenant_key.trim() &&
+    typeof data.open_id === 'string' &&
+    /^ou_[A-Za-z0-9_-]+$/.test(data.open_id)
+  );
 }
 
 export function feishuLoginProvider({
@@ -25,7 +31,6 @@ export function feishuLoginProvider({
   appSecret,
   tenantKey,
 }: NonNullable<ReturnType<typeof getFeishuCredentials>>): GenericOAuthConfig {
-  let appTenantId: string | undefined;
   const requestToken = async (
     grant:
       | {
@@ -34,7 +39,7 @@ export function feishuLoginProvider({
           code_verifier: string;
           redirect_uri: string;
         }
-      | { grant_type: 'client_credentials' },
+      | { grant_type: 'client_credentials'; scope: 'contact:contact.base:readonly' },
   ): Promise<string> => {
     const params = { client_id: appId, client_secret: appSecret, ...grant };
     // Feishu's v1 authorization page pairs S256 with the v2 JSON token endpoint.
@@ -59,12 +64,7 @@ export function feishuLoginProvider({
       typeof token.access_token !== 'string' ||
       !token.access_token
     ) {
-      // Descriptions from identity providers can contain request parameters.
-      // Keep only the operation, HTTP status and numeric provider error code.
-      const code = /^\d{1,10}$/.test(String(token?.code ?? '')) ? token.code : 'unavailable';
-      throw new Error(
-        `Feishu ${grant.grant_type} exchange failed (HTTP ${response.status}, provider code ${code})`,
-      );
+      throw feishuError(`${grant.grant_type} exchange`, response.status, token?.code);
     }
     return token.access_token;
   };
@@ -83,17 +83,6 @@ export function feishuLoginProvider({
         code_verifier: codeVerifier,
         redirect_uri: redirectURI,
       });
-      if (!tenantKey) {
-        const userTenantId = issuedTenantId(accessToken, appId);
-        // A custom app's client_credentials grant is bound to its home tenant.
-        // Cache only that identifier, never either access token.
-        appTenantId ??= issuedTenantId(
-          await requestToken({ grant_type: 'client_credentials' }),
-          appId,
-        );
-        if (userTenantId !== appTenantId)
-          throw new Error('Feishu account is outside the application tenant');
-      }
       // The dashboard only needs the identity. Consume the token here so it
       // never enters Better Auth's persistent OAuth account or token APIs.
       const profileResponse = await fetch('https://open.feishu.cn/open-apis/authen/v1/user_info', {
@@ -101,20 +90,48 @@ export function feishuLoginProvider({
         redirect: 'error',
         signal: AbortSignal.timeout(10000),
       });
-      if (!profileResponse.ok) throw new Error('Feishu user info request failed');
-      const profile = await profileResponse.json();
-      if (profile.code !== 0) throw new Error('Feishu user info request failed');
-      return { raw: profile.data };
+      const profile = await profileResponse.json().catch(() => null);
+      if (!profileResponse.ok || profile?.code !== 0)
+        throw feishuError('user info lookup', profileResponse.status, profile?.code);
+      const data = profile.data;
+      if (!hasFeishuIdentity(data)) {
+        throw new Error('Feishu user info is missing the tenant or open ID');
+      }
+      if (tenantKey) {
+        if (data.tenant_key !== tenantKey)
+          throw new Error('Feishu account is outside the application tenant');
+      } else {
+        // User tokens are opaque. Look up the authenticated open_id in the
+        // custom app's own tenant directory with its separate, read-only credential.
+        const directoryToken = await requestToken({
+          grant_type: 'client_credentials',
+          scope: 'contact:contact.base:readonly',
+        });
+        const memberResponse = await fetch(
+          `https://open.feishu.cn/open-apis/contact/v3/users/${encodeURIComponent(data.open_id)}?user_id_type=open_id`,
+          {
+            headers: { Authorization: `Bearer ${directoryToken}` },
+            redirect: 'error',
+            signal: AbortSignal.timeout(10000),
+          },
+        );
+        const member = await memberResponse.json().catch(() => null);
+        if (!memberResponse.ok || member?.code !== 0)
+          throw feishuError('directory lookup', memberResponse.status, member?.code);
+        const record = member.data?.user;
+        if (
+          record?.open_id !== data.open_id ||
+          record.status?.is_resigned ||
+          record.status?.is_frozen ||
+          record.status?.is_exited ||
+          record.status?.is_activated === false
+        )
+          throw new Error('Feishu directory did not confirm an active member');
+      }
+      return { raw: data };
     },
     async getUserInfo({ raw: data }) {
-      if (
-        typeof data?.tenant_key !== 'string' ||
-        !data.tenant_key.trim() ||
-        (tenantKey && data.tenant_key !== tenantKey) ||
-        typeof data.open_id !== 'string' ||
-        !data.open_id.trim()
-      )
-        return null;
+      if (!hasFeishuIdentity(data) || (tenantKey && data.tenant_key !== tenantKey)) return null;
 
       // open_id is scoped to the Feishu application. Better Auth requires an email
       // even when the enterprise hasn't granted the optional work-email permission.

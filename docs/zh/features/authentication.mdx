@@ -126,7 +126,7 @@ MCPHub 严格仅按会话的 `ssoUserId`（Better Auth `user.id`）将 Better Au
 
 ### 飞书企业登录
 
-在飞书创建企业自建网页应用，将可用范围设为目标员工，并登记完整的 HTTPS 回调地址。默认回调路径是 `/api/auth/better/callback/feishu`。在服务端配置公网安装地址 `BETTER_AUTH_URL`、`FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`，所有副本共用持久化的 `BETTER_AUTH_SECRET`。默认使用飞书签发的应用和用户凭证核对双方所属企业。如需手动指定企业，可以设置 `FEISHU_TENANT_KEY`。在「设置 → Better Auth」中启用飞书，或设置 `BETTER_AUTH_FEISHU_ENABLED=true`，然后重启服务。通用 OIDC 提供方应使用与 `feishu` 不同的 ID。[飞书网页登录文档](https://open.feishu.cn/document/ukTMukTMukTM/uETOwYjLxkDM24SM5AjN)
+在飞书创建企业自建网页应用，将可用范围设为目标员工，并登记完整的 HTTPS 回调地址。默认回调路径是 `/api/auth/better/callback/feishu`。在服务端配置公网安装地址 `BETTER_AUTH_URL`、`FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`，所有副本共用持久化的 `BETTER_AUTH_SECRET`。默认使用自建应用的只读权限 `contact:contact.base:readonly`，在本企业通讯录中核对登录员工的 `open_id`。应用的通讯录可见范围需要覆盖目标员工。设置 `FEISHU_TENANT_KEY` 后，MCPHub 会将飞书用户信息中的企业标识与此值核对。在「设置 → Better Auth」中启用飞书，或设置 `BETTER_AUTH_FEISHU_ENABLED=true`，然后重启服务。通用 OIDC 提供方应使用与 `feishu` 不同的 ID。[飞书网页登录文档](https://open.feishu.cn/document/ukTMukTMukTM/uETOwYjLxkDM24SM5AjN)
 
 每次登录均校验飞书用户信息返回的企业标识。飞书用户访问令牌仅用于当次读取身份信息。提供方账户按应用、企业和稳定的 `open_id` 绑定。首次建号时优先使用飞书返回的企业邮箱，缺少企业邮箱时使用 `feishu.invalid` 域下的稳定标识。新账号为普通成员，管理员需另行分配 MCPHub 用户组。员工离职时，应移除其飞书应用权限、停用 MCPHub 账号，并撤销其个人 Key。
 
