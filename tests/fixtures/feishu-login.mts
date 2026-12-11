@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { betterAuth } from 'better-auth';
+import { genericOAuth } from 'better-auth/plugins';
+import { feishuLoginProvider, getFeishuCredentials } from '../../src/services/feishuLogin.ts';
 
 const baseURL = 'http://localhost:3000';
 const basePath = '/api/auth/better';
@@ -18,11 +20,15 @@ Object.assign(process.env, {
 });
 const { auth: hub, registeredSsoProviders } = await import('../../src/betterAuth.ts');
 assert.deepEqual(registeredSsoProviders, ['feishu']);
+const backfills: [string, string][] = [];
+const provider = feishuLoginProvider(getFeishuCredentials()!, async (accountId, email) => {
+  backfills.push([accountId, email]);
+});
 const auth = betterAuth({
   baseURL,
   basePath,
   secret: 'integration-test-only-secret-at-least-32-characters',
-  plugins: hub.options.plugins,
+  plugins: [genericOAuth({ config: [provider] })],
   account: hub.options.account,
 });
 const cookies = (r: Response) =>
@@ -31,8 +37,10 @@ const cookies = (r: Response) =>
     .map((c) => c.split(';')[0])
     .join('; ');
 let tenant: string | undefined;
-let enterpriseEmail: string | undefined;
-let previousUser: string | undefined;
+type EmailFields = { enterprise_email?: string; email?: string };
+let loginFields: EmailFields;
+let directoryFields: EmailFields;
+const userIds = new Map<string, string>();
 let challenge: string;
 let directoryRequests = 0;
 let appRequests = 0;
@@ -86,6 +94,7 @@ globalThis.fetch = async (input, init) => {
       code: 0,
       data: {
         user: {
+          ...directoryFields,
           open_id: memberState === 'mismatch' ? 'ou_unrelated' : openId,
           ...(memberState === 'frozen' ? { status: { is_frozen: true } } : {}),
         },
@@ -99,7 +108,7 @@ globalThis.fetch = async (input, init) => {
     data: {
       tenant_key: tenant,
       open_id: openId,
-      enterprise_email: enterpriseEmail,
+      ...loginFields,
       name: '陈小雨',
     },
   });
@@ -111,9 +120,50 @@ try {
     openId?: string;
     member?: typeof memberState;
     noApp?: boolean;
+    login?: EmailFields;
+    directory?: EmailFields;
+    expectedEmail?: string;
+    returning?: boolean;
     allow: boolean;
   }[] = [
     { org: 'company', allow: true },
+    {
+      org: 'company',
+      openId: 'ou_profile',
+      login: { email: ' Member@Example.org ' },
+      expectedEmail: 'member@example.org',
+      allow: true,
+    },
+    {
+      org: 'company',
+      openId: 'ou_work',
+      login: { email: 'other@example.org', enterprise_email: 'work@example.org' },
+      expectedEmail: 'work@example.org',
+      allow: true,
+    },
+    {
+      org: 'company',
+      openId: 'ou_directory',
+      login: { enterprise_email: 'invalid' },
+      directory: { email: 'directory@example.org' },
+      expectedEmail: automatic ? 'directory@example.org' : undefined,
+      allow: true,
+    },
+    {
+      org: 'company',
+      openId: 'ou_priority',
+      login: { email: 'contact@example.org' },
+      directory: { enterprise_email: 'business@example.org' },
+      expectedEmail: automatic ? 'business@example.org' : 'contact@example.org',
+      allow: true,
+    },
+    {
+      org: 'company',
+      openId: 'ou_missing',
+      login: { email: 'other@feishu.invalid' },
+      directory: { email: '  ' },
+      allow: true,
+    },
     { org: 'other', openId: 'ou_external', member: 'absent', allow: false },
     { org: undefined, allow: false },
     { org: 'company', openId: '', allow: false },
@@ -121,18 +171,32 @@ try {
       ? [
           { org: 'company', noApp: true, allow: false },
           { org: 'company', member: 'absent' as const, allow: false },
-          { org: 'company', member: 'mismatch' as const, allow: false },
+          {
+            org: 'company',
+            member: 'mismatch' as const,
+            directory: { email: 'other@example.org' },
+            allow: false,
+          },
           { org: 'company', member: 'frozen' as const, allow: false },
           { org: 'company', member: 'unavailable' as const, allow: false },
         ]
       : []),
-    { org: 'company', allow: true },
+    {
+      org: 'company',
+      login: { email: 'available@example.org' },
+      expectedEmail: 'available@example.org',
+      returning: true,
+      allow: true,
+    },
   ];
   for (const scenario of cases) {
     tenant = scenario.org;
     openId = scenario.openId ?? 'ou_local';
     memberState = scenario.member ?? 'active';
+    loginFields = scenario.login ?? {};
+    directoryFields = scenario.directory ?? {};
     appUnavailable = scenario.noApp === true;
+    const backfillsBefore = backfills.length;
     const start = await auth.handler(
       new Request(baseURL + basePath + '/sign-in/social', {
         method: 'POST',
@@ -168,7 +232,15 @@ try {
     const data = await session.json();
     if (scenario.allow) {
       assert.equal(result.headers.get('location'), '/done');
-      if (!enterpriseEmail) assert.match(data.user.email, /@feishu\.invalid$/);
+      const accountId = JSON.stringify(['test-id', tenant, openId]);
+      const alias = createHash('sha256').update(accountId).digest('hex') + '@feishu.invalid';
+      if (scenario.expectedEmail) {
+        assert.deepEqual(backfills.slice(backfillsBefore), [[accountId, scenario.expectedEmail]]);
+      } else {
+        assert.equal(backfills.length, backfillsBefore);
+      }
+      // In this in-memory auth fixture the backfill callback only records its input.
+      assert.equal(data.user.email, (!scenario.returning && scenario.expectedEmail) || alias);
       assert.equal(data.user.name, '陈小雨');
       assert.equal(data.user.emailVerified, false);
       const { internalAdapter } = await auth.$context;
@@ -176,10 +248,11 @@ try {
       assert.equal(accounts.length, 1);
       assert.ok(!accounts[0].accessToken && !accounts[0].refreshToken);
       // Optional directory fields changing must not create a second account.
-      if (previousUser) assert.equal(data.user.id, previousUser);
-      previousUser = data.user.id;
-      enterpriseEmail = 'teammate@example.org';
+      if (scenario.returning) assert.equal(data.user.id, userIds.get(openId));
+      else assert.ok(!Array.from(userIds.values()).includes(data.user.id));
+      userIds.set(openId, data.user.id);
     } else {
+      assert.equal(backfills.length, backfillsBefore);
       assert.equal(data, null);
       assert.match(result.headers.get('location')!, /\/login\?error=/);
     }

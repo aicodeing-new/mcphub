@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { GenericOAuthConfig } from 'better-auth/plugins/generic-oauth';
+import type { Pool } from 'pg';
+import { z } from 'zod';
+import { logger } from '../utils/logger.js';
 
 // Only the enabled flag belongs in the public Better Auth configuration.
 export function getFeishuCredentials() {
@@ -26,11 +29,58 @@ function hasFeishuIdentity(
   );
 }
 
-export function feishuLoginProvider({
-  appId,
-  appSecret,
-  tenantKey,
-}: NonNullable<ReturnType<typeof getFeishuCredentials>>): GenericOAuthConfig {
+const emailField = z.email().max(254);
+
+function contactEmail(value: unknown): string | undefined {
+  if (typeof value !== 'string') return;
+  const email = value.trim().toLowerCase();
+  if (!email.endsWith('@feishu.invalid') && emailField.safeParse(email).success) return email;
+}
+
+function aliasForAccount(accountId: string): string {
+  return `${createHash('sha256').update(accountId).digest('hex')}@feishu.invalid`;
+}
+
+// Better Auth keeps the signup email on subsequent logins. Promote only this
+// identity's exact generated alias in both stores, atomically across replicas.
+export async function backfillFeishuEmail(
+  db: Pick<Pool, 'query'>,
+  accountId: string,
+  email: string,
+) {
+  const values = [accountId, aliasForAccount(accountId), email];
+  const pending = `SELECT b.id FROM account a JOIN "user" b ON b.id = a."userId"
+       LEFT JOIN users u ON u.sso_user_id = b.id
+       WHERE a."providerId" = 'feishu' AND a."accountId" = $1 AND b.email IN ($2, $3)
+         AND (b.email = $2 OR (u.sso_user_id IS NOT NULL AND (u.email = $2 OR NULLIF(u.email, '') IS NULL)))
+         AND NOT EXISTS (SELECT FROM "user" other WHERE lower(other.email) = $3 AND other.id <> b.id)
+         AND NOT EXISTS (SELECT FROM users other WHERE lower(other.email) = $3 AND other.sso_user_id IS DISTINCT FROM b.id)`;
+  try {
+    // Even a zero-row UPDATE on users fires the replica configuration trigger.
+    if (!(await db.query(pending, values)).rowCount) return;
+    await db.query(
+      `WITH linked AS (${pending}), auth_email AS (
+         UPDATE "user" b SET email = $3, "emailVerified" = false, "updatedAt" = CURRENT_TIMESTAMP
+           FROM linked WHERE b.id = linked.id AND b.email = $2
+       )
+       UPDATE users u SET email = $3, updated_at = CURRENT_TIMESTAMP
+         FROM linked WHERE u.sso_user_id = linked.id AND (u.email = $2 OR u.email IS NULL OR u.email = '')`,
+      values,
+    );
+  } catch (error) {
+    // A concurrent email claim rolls back both writes. The employee can still sign in.
+    if ((error as { code?: string })?.code !== '23505') {
+      logger.warn('Could not backfill the linked Feishu email');
+    }
+  }
+}
+
+export function feishuLoginProvider(
+  { appId, appSecret, tenantKey }: NonNullable<ReturnType<typeof getFeishuCredentials>>,
+  backfillLinkedEmail?: (accountId: string, email: string) => Promise<void>,
+): GenericOAuthConfig {
+  const accountId = (profile: { tenant_key: string; open_id: string }) =>
+    JSON.stringify([appId, profile.tenant_key, profile.open_id]);
   const requestToken = async (
     grant:
       | {
@@ -97,6 +147,7 @@ export function feishuLoginProvider({
       if (!hasFeishuIdentity(data)) {
         throw new Error('Feishu user info is missing the tenant or open ID');
       }
+      let directoryMember: Record<string, unknown> | undefined;
       if (tenantKey) {
         if (data.tenant_key !== tenantKey)
           throw new Error('Feishu account is outside the application tenant');
@@ -127,20 +178,26 @@ export function feishuLoginProvider({
           record.status?.is_activated === false
         )
           throw new Error('Feishu directory did not confirm an active member');
+        directoryMember = record;
       }
-      return { raw: data };
+      const email =
+        contactEmail(data.enterprise_email) ??
+        contactEmail(directoryMember?.enterprise_email) ??
+        contactEmail(data.email) ??
+        contactEmail(directoryMember?.email);
+      if (email) await backfillLinkedEmail?.(accountId(data), email);
+      return {
+        raw: { tenant_key: data.tenant_key, open_id: data.open_id, name: data.name, email },
+      };
     },
     async getUserInfo({ raw: data }) {
       if (!hasFeishuIdentity(data) || (tenantKey && data.tenant_key !== tenantKey)) return null;
 
-      // open_id is scoped to the Feishu application. Better Auth requires an email
-      // even when the enterprise hasn't granted the optional work-email permission.
-      const id = JSON.stringify([appId, data.tenant_key, data.open_id]);
-      const alias = createHash('sha256').update(id).digest('hex');
-      const email = typeof data.enterprise_email === 'string' && data.enterprise_email.trim();
+      const id = accountId(data);
       return {
         id,
-        email: email || `${alias}@feishu.invalid`,
+        email:
+          contactEmail(data.enterprise_email) ?? contactEmail(data.email) ?? aliasForAccount(id),
         emailVerified: false,
         name: (typeof data.name === 'string' && data.name.trim()) || data.open_id,
       };

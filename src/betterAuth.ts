@@ -12,7 +12,11 @@ import {
 import { getCachedSystemConfig, isDatabaseModeEnabled } from './utils/systemConfigCache.js';
 import { logger } from './utils/logger.js';
 import { normalizeOidcLogoutRedirectUrl } from './utils/oidcLogoutRedirect.js';
-import { feishuLoginProvider, getFeishuCredentials } from './services/feishuLogin.js';
+import {
+  backfillFeishuEmail,
+  feishuLoginProvider,
+  getFeishuCredentials,
+} from './services/feishuLogin.js';
 
 const resolveSystemConfig = () => {
   const cachedSystemConfig = getCachedSystemConfig();
@@ -95,7 +99,11 @@ if (runtimeConfig.providers.feishu.enabled && feishuCredentials) {
   if (oauthProviders.some((provider) => provider.providerId === 'feishu')) {
     throw new Error('Feishu login and generic OIDC must have distinct provider IDs');
   }
-  oauthProviders.push(feishuLoginProvider(feishuCredentials));
+  oauthProviders.push(
+    feishuLoginProvider(feishuCredentials, (accountId, email) =>
+      backfillFeishuEmail(pool, accountId, email),
+    ),
+  );
   registeredSsoProviders.push('feishu');
 }
 
