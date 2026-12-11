@@ -20,9 +20,6 @@ spec:
             - name: FEISHU_APP_ID
               valueFrom:
                 secretKeyRef: { name: mcphub-feishu-login, key: FEISHU_APP_ID }
-            - name: FEISHU_TENANT_KEY
-              valueFrom:
-                secretKeyRef: { name: mcphub-feishu-login, key: FEISHU_TENANT_KEY }
             - name: FEISHU_APP_SECRET
               valueFrom:
                 secretKeyRef: { name: mcphub-feishu-login, key: FEISHU_APP_SECRET }

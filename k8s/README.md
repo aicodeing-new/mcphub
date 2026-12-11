@@ -66,7 +66,7 @@ curl --fail https://mcphub.magikcloud.cn/readyz
 
 ## 飞书企业登录
 
-使用包含本仓库飞书登录改动的镜像。在飞书后台将企业自建网页应用的可用范围设为目标员工，登记回调 `https://mcphub.magikcloud.cn/api/auth/better/callback/feishu`。在 `mcphub` 命名空间准备 `mcphub-feishu-login` Secret，包括 `FEISHU_APP_ID`、轮换后的 `FEISHU_APP_SECRET`、企业 `FEISHU_TENANT_KEY` 和所有副本共用的 `BETTER_AUTH_SECRET`（至少 32 字符的随机值）。
+使用包含本仓库飞书登录改动的镜像。在飞书后台将企业自建网页应用的可用范围设为目标员工，登记回调 `https://mcphub.magikcloud.cn/api/auth/better/callback/feishu`。在 `mcphub` 命名空间准备 `mcphub-feishu-login` Secret，包括 `FEISHU_APP_ID`、`FEISHU_APP_SECRET` 和部署侧生成的 `BETTER_AUTH_SECRET`（所有副本共用，至少 32 个随机字符）。MCPHub 用自建应用凭据核对员工所属企业。需要手动指定企业时，可另行注入 `FEISHU_TENANT_KEY`。
 
 部署配置示例见 [feishu-login.patch.yaml](examples/feishu-login.patch.yaml)。这是用于 `deployment/mcphub-db` 的 strategic merge patch。先在预发布环境验证员工登录、管理员访问和两个团队的个人 Key。管理员在「用户」里分配用户组，再将 MCP 服务和分组共享给相应用户组。启用仅 SSO 登录之前，先确认有可登录的 SSO 管理员。
 

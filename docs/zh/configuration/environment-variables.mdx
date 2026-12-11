@@ -80,7 +80,8 @@ MCPHub 里的 Better Auth 目前依赖 PostgreSQL 会话存储，因此需要配
 | `BETTER_AUTH_GITHUB_ENABLED` | 在提供了凭据后启用或禁用 GitHub 登录，默认 `true`。 |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | GitHub 登录凭据。 |
 | `BETTER_AUTH_FEISHU_ENABLED` | 启用飞书企业登录，默认为 `false`。 |
-| `FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_TENANT_KEY` | 企业自建应用凭据和唯一允许登录的飞书企业标识，三项均为必填。 |
+| `FEISHU_APP_ID` / `FEISHU_APP_SECRET` | 飞书企业自建应用的凭据。员工登录时，MCPHub 通过这两项凭据确认应用所属企业。 |
+| `FEISHU_TENANT_KEY` | 可选。手动指定允许登录的飞书企业时，用户资料中的企业标识必须与此值一致。 |
 | `BETTER_AUTH_OIDC_ENABLED` | 启用或禁用通用 OIDC Provider，默认 `false`。 |
 | `BETTER_AUTH_OIDC_PROVIDER_ID` | 传给 Better Auth generic OAuth 插件的 Provider 标识，默认 `oidc`。 |
 | `BETTER_AUTH_OIDC_DISCOVERY_URL` | 本地 OIDC Issuer 的 discovery 地址。 |

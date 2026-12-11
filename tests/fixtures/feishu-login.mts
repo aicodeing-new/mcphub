@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { betterAuth } from 'better-auth';
+import { SignJWT } from 'jose';
 
 const baseURL = 'http://localhost:3000';
 const basePath = '/api/auth/better';
@@ -14,7 +15,7 @@ Object.assign(process.env, {
   BETTER_AUTH_GITHUB_ENABLED: 'false',
   FEISHU_APP_ID: 'test-id',
   FEISHU_APP_SECRET: 'test-secret',
-  FEISHU_TENANT_KEY: 'company',
+  FEISHU_TENANT_KEY: process.argv[2] === 'pinned' ? 'company' : '',
 });
 const { auth: hub, registeredSsoProviders } = await import('../../src/betterAuth.ts');
 assert.deepEqual(registeredSsoProviders, ['feishu']);
@@ -34,26 +35,42 @@ let tenant: string | undefined;
 let enterpriseEmail: string | undefined;
 let previousUser: string | undefined;
 let challenge: string;
+let appRequests = 0;
+let userToken: string;
+let userTenantId: string | undefined;
+let appUnavailable = false;
+const fixtureToken = (tid?: string) =>
+  new SignJWT({ client_id: 'test-id', tid })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setExpirationTime('5m')
+    .sign(new TextEncoder().encode('only used by the mock Feishu token endpoint'));
 const callback = baseURL + basePath + '/callback/feishu';
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const url = String(input);
   assert.equal(init?.redirect, 'error');
-  if (url === 'https://open.feishu.cn/open-apis/authen/v2/oauth/token') {
-    const payload = JSON.parse(String(init?.body));
+  if (url === 'https://accounts.feishu.cn/oauth/v3/token') {
+    const payload = Object.fromEntries(new URLSearchParams(String(init?.body)));
     assert.equal(payload.client_id, 'test-id');
     assert.equal(payload.client_secret, 'test-secret');
+    if (payload.grant_type === 'client_credentials') {
+      appRequests++;
+      if (appUnavailable) return new Response(null, { status: 503 });
+      return Response.json({ access_token: await fixtureToken('home-tenant-id') });
+    }
+    assert.equal(payload.grant_type, 'authorization_code');
     assert.equal(payload.redirect_uri, callback);
     assert.equal(createHash('sha256').update(payload.code_verifier).digest('base64url'), challenge);
+    userToken = await fixtureToken(userTenantId);
     return Response.json({
       code: 0,
-      access_token: 'fixture-token',
+      access_token: userToken,
       refresh_token: 'unused-refresh-token',
       expires_in: 7200,
     });
   }
   assert.equal(url, 'https://open.feishu.cn/open-apis/authen/v1/user_info');
-  assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture-token');
+  assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer ' + userToken);
   return Response.json({
     code: 0,
     data: {
@@ -65,8 +82,26 @@ globalThis.fetch = async (input, init) => {
   });
 };
 try {
-  for (const org of ['company', 'other', undefined, 'company']) {
-    tenant = org;
+  const automatic = !process.env.FEISHU_TENANT_KEY;
+  const cases = [
+    ...(automatic
+      ? [{ org: 'company', tid: 'home-tenant-id', unavailable: true, allow: false }]
+      : []),
+    { org: 'company', tid: 'home-tenant-id', allow: true },
+    { org: 'other', tid: 'external-tenant-id', allow: false },
+    { org: undefined, tid: 'home-tenant-id', allow: false },
+    ...(automatic
+      ? [
+          { org: 'company', tid: undefined, allow: false },
+          { org: 'company', tid: 'external-tenant-id', allow: false },
+        ]
+      : []),
+    { org: 'company', tid: 'home-tenant-id', allow: true },
+  ];
+  for (const scenario of cases) {
+    tenant = scenario.org;
+    userTenantId = scenario.tid;
+    appUnavailable = 'unavailable' in scenario && scenario.unavailable === true;
     const start = await auth.handler(
       new Request(baseURL + basePath + '/sign-in/social', {
         method: 'POST',
@@ -100,7 +135,7 @@ try {
       }),
     );
     const data = await session.json();
-    if (org === 'company') {
+    if (scenario.allow) {
       assert.equal(result.headers.get('location'), '/done');
       if (!enterpriseEmail) assert.match(data.user.email, /@feishu\.invalid$/);
       assert.equal(data.user.emailVerified, false);
@@ -109,14 +144,15 @@ try {
       assert.equal(accounts.length, 1);
       assert.ok(!accounts[0].accessToken && !accounts[0].refreshToken);
       // Optional directory fields changing must not create a second account.
-      if (enterpriseEmail) assert.equal(data.user.id, previousUser);
+      if (previousUser) assert.equal(data.user.id, previousUser);
       previousUser = data.user.id;
+      enterpriseEmail = 'teammate@example.org';
     } else {
       assert.equal(data, null);
       assert.match(result.headers.get('location')!, /\/login\?error=/);
     }
-    enterpriseEmail = 'teammate@example.org';
   }
+  assert.equal(appRequests, automatic ? 2 : 0);
 } finally {
   globalThis.fetch = originalFetch;
 }

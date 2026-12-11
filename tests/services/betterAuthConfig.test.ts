@@ -56,7 +56,7 @@ describe('betterAuthConfig', () => {
     process.env = originalEnv;
   });
 
-  it('only advertises Feishu with a configured company tenant and never returns credentials', async () => {
+  it('advertises Feishu with the app credentials and keeps the optional tenant and secrets private', async () => {
     const { getBetterAuthRuntimeConfig, setMountedSsoProviders } = await import(
       '../../src/services/betterAuthConfig.js'
     );
@@ -64,9 +64,10 @@ describe('betterAuthConfig', () => {
       BETTER_AUTH_FEISHU_ENABLED: 'true',
       BETTER_AUTH_DISABLE_PASSWORD_LOGIN: 'true',
       FEISHU_APP_ID: 'test-app',
-      FEISHU_APP_SECRET: 'dummy-app-secret',
     });
     expect((await getBetterAuthRuntimeConfig()).providers.feishu.enabled).toBe(false);
+    process.env.FEISHU_APP_SECRET = 'dummy-app-secret';
+    expect((await getBetterAuthRuntimeConfig()).providers.feishu.enabled).toBe(true);
     process.env.FEISHU_TENANT_KEY = 'test-organization';
     expect((await getBetterAuthRuntimeConfig()).disablePasswordLogin).toBe(false);
     setMountedSsoProviders(['feishu']);
