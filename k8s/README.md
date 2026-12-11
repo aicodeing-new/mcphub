@@ -46,6 +46,24 @@ schema 准备模板，不应在每个服务 Pod 的 initContainer 中执行。
 执行前备份数据库，确保只运行一个 setup Job，并确认适当的维护策略。
 不要把整个目录作为日常更新入口，以免误运行 schema Job 或旧版 Deployment。
 
+### 从 1.2.3 升级到 1.3.10
+
+应用副本保持 `DB_SYNCHRONIZE=false`。在替换镜像前，确认已有可恢复的 PostgreSQL 备份，通过 `PGSERVICE` 或 PostgreSQL 客户端环境连接现有 MCPHub 数据库，从仓库根目录运行版本迁移。
+
+```sh
+psql -X -f k8s/migrations/1.2.3-to-1.3.10.psql
+```
+
+迁移在一个事务内添加列、表和索引，包含 `system_config."normalizeToolNames"` 和 `servers.graphql`。任一语句失败会回滚该事务。提交后可重复执行。回退应用版本时保留新增结构，先核验就绪探针和已有工具调用。已启用的飞书登录、个人 Key 到期时间和其他新版授权设置需要单独核对旧版行为。
+
+如需回退本次发布，在对应的集群上下文将应用切回原生产镜像。数据库保留升级后的写入。
+
+```sh
+kubectl -n mcphub set image deployment/mcphub-db mcphub=swr.cn-north-4.myhuaweicloud.com/pixiu-public/admins/mcphub:1.2.3@sha256:cbe07b6ab547a7dfcab898504ec55c55d0cbe8f8f3f6ea4c5a424f5e857a3901
+kubectl -n mcphub rollout status deployment/mcphub-db --timeout=1200s
+curl --fail https://mcphub.magikcloud.cn/readyz
+```
+
 ## 飞书企业登录
 
 使用包含本仓库飞书登录改动的镜像。在飞书后台将企业自建网页应用的可用范围设为目标员工，登记回调 `https://mcphub.magikcloud.cn/api/auth/better/callback/feishu`。在 `mcphub` 命名空间准备 `mcphub-feishu-login` Secret，包括 `FEISHU_APP_ID`、轮换后的 `FEISHU_APP_SECRET`、企业 `FEISHU_TENANT_KEY` 和所有副本共用的 `BETTER_AUTH_SECRET`（至少 32 字符的随机值）。

@@ -1,0 +1,25 @@
+-- Run with psql against an existing MCPHub 1.2.3 PostgreSQL database.
+\set ON_ERROR_STOP on
+BEGIN;
+SET LOCAL search_path = public;
+SET LOCAL lock_timeout = '3s';
+SET LOCAL statement_timeout = '30s';
+SELECT pg_advisory_xact_lock(hashtext('mcphub:upgrade:1.2.3-to-1.3.10'));
+
+\ir ../../docs/migrations/0006-file-staging.sql
+\ir ../../docs/migrations/0007-tool-name-compatibility.sql
+\ir ../../docs/migrations/0008-passkeys.sql
+\ir ../../docs/migrations/0009-server-tags.sql
+\ir ../../docs/migrations/0010-bearer-key-expiry.sql
+\ir ../../docs/migrations/0011-server-metadata-links.sql
+\ir ../../docs/migrations/0012-group-skills-delivery.sql
+\ir ../../docs/migrations/0012-user-suspension.sql
+\ir ../../docs/migrations/0013-activity-ownership.sql
+\ir ../../docs/migrations/0014-user-stdio-permission.sql
+\ir ../../docs/migrations/0015-builtin-publication.sql
+\ir ../../docs/migrations/0016-audit-events.sql
+\ir ../../docs/migrations/0016-server-value-visibility.sql
+\ir ../../docs/migrations/0017-oauth-token-resource.sql
+\ir ../../docs/migrations/0018-server-graphql.sql
+
+COMMIT;
