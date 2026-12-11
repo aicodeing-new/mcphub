@@ -33,15 +33,21 @@ export function feishuLoginProvider({
       signal: AbortSignal.timeout(10000),
       body: new URLSearchParams({ client_id: appId, client_secret: appSecret, ...grant }),
     });
-    if (!response.ok) throw new Error('Feishu token exchange failed');
-    const token = await response.json();
+    const token = await response.json().catch(() => null);
     if (
+      !response.ok ||
+      !token ||
       (token.code !== undefined && token.code !== 0) ||
       token.error ||
       typeof token.access_token !== 'string' ||
       !token.access_token
     ) {
-      throw new Error('Feishu token exchange failed');
+      // Descriptions from identity providers can contain request parameters.
+      // Keep only the operation, HTTP status and numeric provider error code.
+      const code = /^\d{1,10}$/.test(String(token?.code ?? '')) ? token.code : 'unavailable';
+      throw new Error(
+        `Feishu ${grant.grant_type} exchange failed (HTTP ${response.status}, provider code ${code})`,
+      );
     }
     return token.access_token;
   };
