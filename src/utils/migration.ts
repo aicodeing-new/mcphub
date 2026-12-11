@@ -1,4 +1,8 @@
-import { legacyServerId } from './serverIdentity.js';
+import {
+  normalizeServerConfigForPersistence,
+  readStoredMetadataUrl,
+  readStoredServerTags,
+} from './serverConfigPersistence.js';
 import { isReplicaMode } from './replicaMode.js';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -20,6 +24,9 @@ import { OAuthTokenRepository } from '../db/repositories/OAuthTokenRepository.js
 import { BearerKeyRepository } from '../db/repositories/BearerKeyRepository.js';
 import { BuiltinPromptRepository } from '../db/repositories/BuiltinPromptRepository.js';
 import { BuiltinResourceRepository } from '../db/repositories/BuiltinResourceRepository.js';
+import { PasskeyDaoImpl } from '../dao/PasskeyDao.js';
+import { PasskeyDaoDbImpl } from '../dao/PasskeyDaoDbImpl.js';
+import { isAuditTableAvailable } from '../services/auditService.js';
 import { logger } from './logger.js';
 
 /**
@@ -105,6 +112,7 @@ export async function migrateToDatabase(seedServersAndGroups = true): Promise<bo
     const builtinResourceRepo = new BuiltinResourceRepository();
 
     // Migrate users
+    const createdUsernames = new Set<string>();
     if (settings.users && settings.users.length > 0) {
       logger.log(`Migrating ${settings.users.length} users...`);
       for (const user of settings.users) {
@@ -114,10 +122,14 @@ export async function migrateToDatabase(seedServersAndGroups = true): Promise<bo
             username: user.username,
             password: user.password,
             isAdmin: user.isAdmin || false,
+            allowStdioInstall: user.allowStdioInstall ?? false,
             email: user.email ?? null,
             ssoUserId: (user as any).ssoUserId ?? null,
+            disabled: user.disabled ?? false,
+            suspendedAt: user.suspendedAt,
             userGroups: user.userGroups,
           });
+          createdUsernames.add(user.username);
           logger.log(`  - Created user: ${user.username}`);
         } else {
           logger.log(`  - User already exists: ${user.username}`);
@@ -145,13 +157,40 @@ export async function migrateToDatabase(seedServersAndGroups = true): Promise<bo
               : {}),
           };
 
+          // Validate trust on the way into the DB: a hand-edited JSON file must
+          // not persist an adapter-less shared declaration or a staged tool.
+          // The metadata links go through readStoredMetadataUrl for the same
+          // reason tags do: one hand-edited bad URL must not abort the seed
+          // after users were already written, which would leave every server
+          // that sorts after it missing on the next startup.
+          const normalized = normalizeServerConfigForPersistence({
+            ...config,
+            tags: readStoredServerTags(name, config.tags),
+            repositoryUrl:
+              config.repositoryUrl === undefined
+                ? undefined
+                : readStoredMetadataUrl(name, 'repositoryUrl', config.repositoryUrl),
+            documentationUrl:
+              config.documentationUrl === undefined
+                ? undefined
+                : readStoredMetadataUrl(
+                    name,
+                    'documentationUrl',
+                    config.documentationUrl,
+                  ),
+            type: config.type ?? (config.url ? 'sse' : 'stdio'),
+          });
           await serverRepo.create({
-            id: config.id ?? legacyServerId(name),
+            id: config.id ?? randomUUID(),
             name,
             type: config.type,
             description: config.description,
+            tags: normalized.tags,
+            repositoryUrl: normalized.repositoryUrl,
+            documentationUrl: normalized.documentationUrl,
             url: config.url,
             command: config.command,
+            requiresStdioOwnerGrant: config.requiresStdioOwnerGrant === true,
             args: config.args,
             env: config.env,
             headers: config.headers,
@@ -163,15 +202,18 @@ export async function migrateToDatabase(seedServersAndGroups = true): Promise<bo
             enableKeepAlive: config.enableKeepAlive,
             protocolNegotiation: config.protocolNegotiation,
             keepAliveInterval: config.keepAliveInterval,
-            tools: config.tools,
+            tools: normalized.tools,
+            staging: normalized.staging,
             prompts: config.prompts,
             resources: config.resources,
             options: Object.keys(options).length > 0 ? options : config.options,
             oauth: config.oauth,
             openapi: config.openapi,
+            graphql: config.graphql,
             passthroughHeaders: config.passthroughHeaders,
             perSessionClient: config.perSessionClient,
             credentialTemplate: config.credentialTemplate,
+            visibleValues: normalized.visibleValues,
           });
           logger.log(`  - Created server: ${name}`);
         } else {
@@ -190,6 +232,7 @@ export async function migrateToDatabase(seedServersAndGroups = true): Promise<bo
             name: group.name,
             description: group.description,
             instructions: group.instructions,
+            skillsDelivery: group.skillsDelivery,
             servers: Array.isArray(group.servers) ? group.servers : [],
             owner: group.owner,
             visibility: group.visibility,
@@ -208,6 +251,7 @@ export async function migrateToDatabase(seedServersAndGroups = true): Promise<bo
       logger.log('Migrating system configuration...');
       const systemConfig = {
         dashboardName: settings.systemConfig.dashboardName,
+        normalizeToolNames: settings.systemConfig.normalizeToolNames,
         toolPolicies: settings.systemConfig.toolPolicies,
         network: settings.systemConfig.network || {},
         // the legacy bearerAuthKey is migrated to a hashed bearer key below
@@ -222,6 +266,8 @@ export async function migrateToDatabase(seedServersAndGroups = true): Promise<bo
         auth: settings.systemConfig.auth || {},
         enableSessionRebuild: settings.systemConfig.enableSessionRebuild,
         discovery: settings.systemConfig.discovery || {},
+        activityLog: settings.systemConfig.activityLog || {},
+        fileStaging: settings.systemConfig.fileStaging,
       };
       await systemConfigRepo.update(systemConfig);
       logger.log('  - System configuration updated');
@@ -247,6 +293,7 @@ export async function migrateToDatabase(seedServersAndGroups = true): Promise<bo
           allowedServers: key.allowedServers ?? [],
           excludedGroups: key.excludedGroups ?? [],
           excludedServers: key.excludedServers ?? [],
+          ...(key.expiresAt ? { expiresAt: new Date(key.expiresAt) } : {}),
         } as any);
         logger.log(`  - Migrated bearer key: ${key.name} (${key.id ?? 'no-id'})`);
       }
@@ -333,6 +380,7 @@ export async function migrateToDatabase(seedServersAndGroups = true): Promise<bo
               ? new Date(token.refreshTokenExpiresAt)
               : undefined,
             scope: token.scope,
+            resource: token.resource,
             clientId: token.clientId,
             username: token.username,
             sessionVersion: token.sessionVersion,
@@ -343,6 +391,17 @@ export async function migrateToDatabase(seedServersAndGroups = true): Promise<bo
           logger.log(`  - OAuth token already exists: ${token.accessToken.substring(0, 8)}...`);
         }
       }
+    }
+
+    async function migratedPublicationGroups(ids?: string[] | null) {
+      if (ids == null) return null;
+      const mapped = [];
+      for (const id of ids) {
+        const source = settings.groups?.find((group) => group.id === id);
+        const target = source && (await groupRepo.findByName(source.name));
+        if (target) mapped.push(target.id);
+      }
+      return mapped;
     }
 
     // Migrate built-in prompts
@@ -357,6 +416,7 @@ export async function migrateToDatabase(seedServersAndGroups = true): Promise<bo
             description: prompt.description,
             template: prompt.template,
             arguments: prompt.arguments,
+            groupIds: await migratedPublicationGroups(prompt.groupIds),
             enabled: prompt.enabled !== false,
           } as any);
           logger.log(`  - Created built-in prompt: ${prompt.name}`);
@@ -378,12 +438,36 @@ export async function migrateToDatabase(seedServersAndGroups = true): Promise<bo
             description: resource.description,
             mimeType: resource.mimeType,
             content: resource.content,
+            groupIds: await migratedPublicationGroups(resource.groupIds),
             enabled: resource.enabled !== false,
           } as any);
           logger.log(`  - Created built-in resource: ${resource.uri}`);
         } else {
           logger.log(`  - Built-in resource already exists: ${resource.uri}`);
         }
+      }
+    }
+
+    // Migrate passkeys of the users created above from the file-mode sidecar store;
+    // an account that already existed in the database keeps only its own passkeys.
+    // A damaged store must not block the migration: users can add passkeys again.
+    if (createdUsernames.size > 0) {
+      try {
+        const sourcePasskeys = new PasskeyDaoImpl();
+        const targetPasskeys = new PasskeyDaoDbImpl();
+        for (const username of createdUsernames) {
+          for (const passkey of await sourcePasskeys.findByUsername(username)) {
+            if (!(await targetPasskeys.findByCredentialId(passkey.credentialId))) {
+              await targetPasskeys.save(passkey);
+              logger.log(`  - Migrated a passkey for user: ${username}`);
+            }
+          }
+        }
+      } catch (error) {
+        logger.warn(
+          'Skipped passkey migration; affected users must register their passkeys again',
+          error,
+        );
       }
     }
 
@@ -469,6 +553,9 @@ export async function initializeDatabaseMode(): Promise<boolean> {
     }
 
     await syncSettingsToDatabase();
+    if (typeof isAuditTableAvailable === 'function') {
+      await isAuditTableAvailable();
+    }
 
     logger.log('✅ Database mode initialized successfully');
     return true;

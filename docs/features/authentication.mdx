@@ -40,6 +40,18 @@ Administrators assign user groups in **Users → Edit → User groups**, using c
 
 The visibility is editable per server from the dashboard (Server form → Advanced Options → Visibility). Edit an existing server to select local usernames for `'group'` sharing. For deployments where every user should see every server (single-user self-hosted, small trusted team), an operator can set the relevant servers to `'public'` from the dashboard.
 
+### Per-user stdio server permission
+
+By default, only administrators can create, modify, or import local `stdio` servers. An administrator can grant `allowStdioInstall` to a specific non-admin account from **Users → Add/Edit User → Allow stdio servers** (or via `POST /api/users` and `PUT /api/users/:username`). A user with `allowStdioInstall` can create, edit, and import their own `stdio` servers (including from the Market and Registry) while remaining a regular user with standard non-admin visibility into other users' servers, environment variables, and system settings.
+
+<Warning>
+  `stdio` servers execute arbitrary local commands as the MCPHub OS process and can read files accessible to that process. `allowStdioInstall` separates dashboard and API administration from local server installation for trusted teammates — it is not an OS-level tenant sandbox. Only grant it to trusted users.
+</Warning>
+
+Admin-only server capabilities remain restricted to administrators even when `allowStdioInstall` is enabled, including caller header forwarding (`passthroughHeaders`), HTTP OAuth token exceptions (`oauth.allowInsecureTokenEndpoint`), OAuth authorization relays (`oauth.authorizationRelay`), shared file staging (`staging.shared`), and `.mcpb` archive uploads (`/api/mcpb/upload`). Non-admin `stdio` servers continue to exclude the hub's inherited `process.env` variables.
+
+Permission changes apply immediately to active sessions. Revoking `allowStdioInstall` (or removing administrator access from a user without `allowStdioInstall`) disconnects the user's self-installed `stdio` servers and blocks new starts until the user regains permission. Existing configurations from before this feature and configurations saved by an administrator retain their runtime eligibility. Saving a `stdio` configuration as a non-admin makes it dependent on that user's grant. Before upgrading PostgreSQL deployments with `DB_SYNCHRONIZE=false`, apply `docs/migrations/0014-user-stdio-permission.sql`.
+
 ## Login (JWT)
 
 The dashboard and any script that does not present a bearer key uses the JWT flow:
@@ -59,15 +71,29 @@ curl http://localhost:3000/api/servers \
 
 The JWT is signed with `JWT_SECRET`. If `JWT_SECRET` is not set, MCPHub generates an ephemeral random secret at startup; this is fine for development but means every restart invalidates outstanding tokens. **Set `JWT_SECRET` explicitly in production.**
 
-Issued JWTs expire after a fixed 24 hours (`TOKEN_EXPIRY` in `src/controllers/authController.ts`); the lifetime is not configurable via environment variables.
+Issued JWTs expire after a fixed 24 hours (`DASHBOARD_TOKEN_EXPIRY` in `src/utils/userSession.ts`); the lifetime is not configurable via environment variables.
 
-JWTs and MCPHub OAuth grants are bound to the user's current password hash. Deleting the local user or changing their password invalidates those credentials; recreating the same username does not restore them. JWT authorization reads the user's current administrator status. User deletion also removes OAuth tokens, pending authorization codes on the handling instance, and entries in server/group sharing lists.
+JWTs, [passkeys](#passkeys) and MCPHub OAuth grants are bound to the user's current password hash. Deleting the local user or changing their password invalidates those credentials; recreating the same username does not restore them. JWT authorization reads the user's current administrator status. User deletion also removes OAuth tokens, pending authorization codes on the handling instance, and entries in server/group sharing lists.
 
 Upgrading from credentials without a session version requires signing in again and reconnecting OAuth clients. Database deployments add a nullable `session_version` column to `oauth_tokens` through the normal startup schema synchronization. Restart every replica when upgrading.
 
 `POST /api/auth/register` follows the opt-in self-registration policy above and always creates a non-admin user. Use the administrator user-management API to assign roles.
 
 The first admin account is created at startup by `initializeDefaultUser()`. If no users exist, MCPHub creates `admin` and uses `ADMIN_PASSWORD` if set. When running through `pnpm dev`, it uses `admin123`; other starts generate a random password and print it to the server logs.
+
+## Passkeys
+
+Local accounts can sign in with a passkey (WebAuthn) instead of a password. A passkey is a discoverable credential held by the user's device, password manager, or security key, so the login page asks for no username: select **Sign in with a passkey** and confirm with the device's fingerprint, face, screen lock, or PIN.
+
+To add one, open the user menu → **Passkeys** → **Add passkey**, enter an optional name and the current password, then follow the browser prompt. The password confirms the session owner before a long-lived credential is added. The page lists each passkey with when it was added and last used and whether it is synced, and removes any of them after confirmation. An account can hold up to 20 passkeys.
+
+- **Secure context:** browsers offer passkeys only on HTTPS pages or on `localhost`, and only for a domain name, not an IP address. When the dashboard is opened over plain HTTP or by an IP address (for example `http://192.168.1.10:3000` or a Tailscale `100.x.y.z` address), the Passkeys page says so and the login page hides the passkey button; the server also refuses to start a passkey ceremony for an IP address. Open the dashboard through a domain name with a TLS certificate instead, such as a reverse proxy (Caddy, Nginx, Traefik) or `tailscale serve` with a `*.ts.net` name.
+- **Bound to the host name:** a passkey belongs to the host name the dashboard was opened with when it was created (the WebAuthn relying-party ID). MCPHub takes it from the browser's `Origin`, stores it with the passkey, and accepts the passkey only under that host. Opening the dashboard under another host name requires a separate passkey there. Behind a reverse proxy, pass the original `Origin` (or `Host` and protocol) through to MCPHub.
+- **Session:** passkey sign-in issues the same 24-hour JWT as password login and requires user verification on the authenticator. Each challenge expires after five minutes and is accepted once; in [replica mode](/configuration/replicas) the spent challenge is recorded in the shared `oauth_state` table, so this holds across replicas. Signature counters reject a cloned authenticator that reports them: the stored counter only moves forward, also when sign-ins race, while authenticators that always report 0 (most synced passkeys) keep working. Challenges are signed with `JWT_SECRET`, so the two requests of a sign-in may reach different replicas.
+- **Policy:** passkeys are a local-account credential, so [SSO-only sign-in](#sso-only-sign-in) refuses passkey sign-in and registration as well; stored passkeys work again when password login is re-enabled. Bearer keys, forward-auth identities, and skip-auth mode cannot register passkeys, and users created by SSO keep signing in through their provider because they have no known local password.
+- **Lifecycle:** like JWTs and OAuth grants, passkeys are bound to the account's current password. Changing or resetting the password, or deleting and recreating the user, revokes them, and the user adds them again afterwards. Remove the passkey of a lost device from the Passkeys page; after an account compromise, reset the password to revoke every passkey.
+- **Storage:** file mode keeps passkeys in `<settings file>.passkeys.json` with owner-only permissions, outside `mcp_settings.json` and configuration exports. Database mode uses the `user_passkeys` table; with `DB_SYNCHRONIZE=false`, apply `docs/migrations/0008-passkeys.sql` before upgrading. Migrating from file to database mode copies passkeys with their users.
+- **Rate limits:** issuing sign-in challenges is capped by `PASSKEY_RATE_LIMIT_MAX` per `PASSKEY_RATE_LIMIT_WINDOW_MS` (default 100 per 15 minutes). Failed passkey sign-ins and failed password confirmations count against the login limiter (`AUTH_RATE_LIMIT_MAX`).
 
 ## Bearer keys
 
@@ -91,13 +117,26 @@ group/server endpoint, MCPHub resolves the current owner record and applies that
 visibility. The optional `/:user/mcp/...` routes remain supported, but the URL username must match the
 key owner.
 
-Personal keys support `accessType: 'all'` (the default, retaining the owner's permissions) or `accessType: 'groups'` with a non-empty `allowedGroups` array. Select the scope when creating or editing a key in Settings. The API accepts existing group names or IDs and saves group IDs. A restricted key can use only `/mcp/{allowed-group}` and `/mcp/$smart/{allowed-group}` (and equivalent SSE/user-scoped routes). Global `/mcp`, global `$smart`, direct-server routes, and other groups are denied, even when the target server belongs to an allowed group. This preserves group capability selections. Multiple allowed groups are accessed through their individual endpoints, without an aggregate global catalog.
+Personal keys support `accessType: 'all'` (the default, retaining the owner's permissions), `accessType: 'servers'`, or `accessType: 'groups'` with a non-empty `allowedGroups` array. Select the scope when creating or editing a key in Settings. For group scope, the API accepts existing group names or IDs and saves group IDs. A group-scoped key can use only `/mcp/{allowed-group}` and `/mcp/$smart/{allowed-group}` (and equivalent SSE/user-scoped routes). Global `/mcp`, global `$smart`, direct-server routes, and other groups are denied, even when the target server belongs to an allowed group. This preserves group capability selections. Multiple allowed groups are accessed through their individual endpoints, without an aggregate global catalog.
+
+Choose **Servers** in Settings to give a personal key its own server allowlist. The key can use the shared Streamable HTTP `/mcp` endpoint (with global routing enabled) and the per-server `/mcp/{server}` endpoints; group routes and smart routing stay denied. You can edit the allowlist without changing the token or the client URL. The key exposes tools, prompts, and resources from selected servers that the owner can currently access. Hub built-ins are outside this scope.
+
+For API writes to `/api/auth/keys`, use `accessType: 'servers'` with a non-empty `allowedServers` array of server names or IDs visible to the owner. UUID-shaped entries are treated as IDs. The API saves and returns server IDs, assigning a persistent ID on first binding for legacy JSON servers. Use `GET /api/auth/keys/server-options` to list available names and IDs. Administrators can pass `?owner=<username>` to list servers visible to the selected owner.
 
 The key scope always intersects with the owner's current group/server visibility and group capability selections; it never grants additional permissions. An administrator-owned personal key still obeys its group scope. Group deletion or an empty persisted allow list denies access rather than restoring unrestricted access. Existing keys without a group restriction retain their behavior. Recognized personal keys still enforce their identity and scope when `enableBearerAuth` is `false`; anonymous requests remain governed by that deployment setting.
 
 System-level keys preserve the original scoped-key behavior. Only system-level keys with
 `accessType === 'all'` are accepted by the dashboard / management API middleware. Restricted
 system-level keys are enforced at the MCP transport layer.
+
+A system-level key with `accessType: 'servers'` can use the per-server `/mcp/{server}` endpoints and
+the shared `/mcp` endpoint. On `/mcp` the request scope is bounded to the named servers, so listings,
+smart routing and tool/prompt/resource calls cannot reach anything else, and hub built-ins are not
+advertised there. Global `$smart` stays denied; a group route remains available only when every
+server in the group is named on the key. The legacy SSE endpoints keep requiring a route target.
+Reaching a group route this way does not grant content published to that group — Skills, built-in
+prompts, and built-in resources stay out of reach unless the key names the group in `allowedGroups`
+(`accessType: 'groups'` or `custom`).
 
 `accessType: 'exclude'` is the inverse of an allow list: the key can use the global `/mcp` and
 `/mcp/$smart` endpoints, but servers named in `excludedServers` and every member of a group named
@@ -158,6 +197,7 @@ Provider credentials remain environment-variable only. Required variables (see `
 - `BETTER_AUTH_OIDC_SCOPES` — optional requested scopes for local OIDC login.
 - `BETTER_AUTH_OIDC_PKCE` — optional PKCE toggle for local OIDC login.
 - `BETTER_AUTH_OIDC_PROMPT` — optional `prompt` parameter for local OIDC login.
+- `BETTER_AUTH_OIDC_TRUST_EMAIL` — optional toggle (default `false`) governing only Better Auth's internal provider account linking; it never links a Better Auth session to an existing local MCPHub account.
 - `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` — for a local OIDC provider.
 
 For a local issuer (for example Keycloak, Authentik, or Dex), you can either configure the metadata entirely through environment variables, or keep the non-secret values in `systemConfig.auth.betterAuth.providers.oidc` with:
@@ -169,15 +209,17 @@ For a local issuer (for example Keycloak, Authentik, or Dex), you can either con
 
 The `discoveryUrl` should point at the provider's `/.well-known/openid-configuration` endpoint. `OIDC_DISCOVERY_URL` remains supported as a legacy alias for `BETTER_AUTH_OIDC_DISCOVERY_URL`, and it can still be referenced from config files via `${OIDC_DISCOVERY_URL}`. The login page shows a generic **Continue with OIDC** button when this provider is enabled.
 
+To return users to MCPHub after OIDC sign-out, set **OIDC logout redirect URL** in Settings → Better Auth or set `systemConfig.auth.betterAuth.providers.oidc.logoutRedirectUrl`. The dashboard suggests the login URL using the public installation base URL, including any deployment subpath. Register the exact absolute HTTP(S) URL with the issuer, which must advertise an `end_session_endpoint`. For Casdoor, add it to the application's Redirect URLs. Save the setting and restart MCPHub to apply it. Leaving the field empty preserves the issuer's usual logout behavior.
+
 If the dashboard runs behind a different public origin, set `BETTER_AUTH_TRUSTED_ORIGINS` (or `systemConfig.auth.betterAuth.trustedOrigins`) to allow that origin to start the login flow. If no explicit trusted origins are configured, MCPHub automatically trusts the origins from `BETTER_AUTH_URL` and `systemConfig.install.baseUrl` when they are set.
 
 <Note>
   Better Auth in MCPHub currently requires PostgreSQL-backed storage (`DB_URL`). File-only mode does not support Better Auth sessions, including local OIDC login.
 </Note>
 
-When enabled, Better Auth mounts at `${BASE_PATH}${betterAuthConfig.basePath}` (default `/api/auth/better`). `BETTER_AUTH_BASE_PATH` overrides the stored `betterAuth.basePath` value at startup. A valid Better Auth session cookie counts as authentication for the dashboard API. The mapped MCPHub user is admin only if a local user with the same username exists and is marked admin.
+When enabled, Better Auth mounts at `${BASE_PATH}${betterAuthConfig.basePath}` (default `/api/auth/better`). `BETTER_AUTH_BASE_PATH` overrides the stored `betterAuth.basePath` value at startup. A valid Better Auth session cookie counts as authentication for the dashboard API.
 
-Local OIDC login follows the same mapping rule as GitHub / Google login: MCPHub resolves a local username from the Better Auth session (`email ?? name ?? id`). If that username does not exist yet, MCPHub auto-creates a **non-admin** local user. OIDC login never auto-promotes a user to admin.
+MCPHub binds Better Auth sessions to local users strictly by the session's `ssoUserId` (Better Auth `user.id`). Existing accounts are **never** adopted or linked by matching email or username, so an SSO identity cannot take over a local `admin`, regular local, forward-auth, or other SSO account. When auto-creation is enabled (the default) and the `ssoUserId` is not yet bound, MCPHub chooses the new username from `email ?? name ?? id` and creates a **non-admin** local user; if that username or email already belongs to another account, login fails closed and is rejected without modifying the existing user. When `BETTER_AUTH_DISABLE_AUTO_CREATE` (`systemConfig.auth.betterAuth.disableAutoCreate`) is `true`, any unbound SSO identity is rejected even if its email or name matches an existing local user. Admin status is granted only on the bound local user record (for example, by promoting the auto-created SSO user from the dashboard). `BETTER_AUTH_OIDC_TRUST_EMAIL` governs only Better Auth's internal provider account linking and does not bypass MCPHub's `ssoUserId`-only binding.
 
 ### SSO-only sign-in
 
@@ -187,6 +229,7 @@ To allow sign-in only through the SSO providers, turn on **Disable password logi
 - **Recovery:** `BETTER_AUTH_DISABLE_PASSWORD_LOGIN` overrides the stored setting in both directions. If the identity provider is unavailable, set it to `false` and restart to sign in with a local password again. Keep a strong password on the local admin for that case.
 - **Scripts and the CLI** cannot use the password login while it is disabled. Use a system-level bearer key with access type `all`, which authenticates the management API (`mcphub config set-token <key> --bearer` for the CLI).
 - Tokens issued by earlier password logins stay valid until they expire. Changing a local password still works, so the recovery password can be rotated.
+- [Passkeys](#passkeys) are refused too while password login is disabled, because they sign in to local accounts.
 
 ## Forward auth (JWKS-verified gateway identity)
 
@@ -260,7 +303,7 @@ Forward-auth settings are read on each request, so changes do not require a rest
 Set `READONLY=true` to prevent any mutating request from succeeding. The middleware permits:
 
 - All `GET` requests.
-- All paths starting with `${basePath}/tools/` (so OpenAPI tool execution still works).
+- All paths starting with `${basePath}/api/tools/` (so OpenAPI tool execution still works).
 
 Other methods receive `403`.
 
@@ -281,3 +324,16 @@ Local user passwords are validated by `src/utils/passwordValidation.ts` (length 
 - [Users API](/api-reference/users) — local user CRUD.
 - [OAuth API](/api-reference/auth) — OAuth client management endpoints.
 - [MCP Settings](/configuration/mcp-settings) — where `routing`, `oauth`, and `auth.betterAuth` configuration lives.
+
+### Suspend and reactivate users
+
+Administrators can suspend or reactivate accounts from the Users page or through
+`PUT /api/users/:username` with `{"disabled": true}` or `{"disabled": false}`.
+Attempts to suspend the current account or the last enabled administrator return
+HTTP 409.
+
+Suspended users cannot sign in or use existing dashboard sessions, personal bearer
+keys, or hub OAuth grants. Reactivation restores access through personal keys and
+still-valid OAuth grants. Dashboard sessions require a fresh sign-in, and pending
+OAuth authorization codes are discarded. Owned servers and groups remain available
+to other users according to their existing permissions.

@@ -70,9 +70,12 @@ describe('file OAuth approval persistence', () => {
   it('keeps consent outside configuration and writes owner-only files', async () => {
     await new OAuthApprovalDaoImpl().save(approval());
     expect(fs.existsSync(process.env.MCPHUB_SETTING_PATH!)).toBe(false);
-    expect(fs.statSync(`${process.env.MCPHUB_SETTING_PATH}.approvals.json`).mode & 0o777).toBe(
-      0o600,
-    );
+    if (process.platform !== 'win32') {
+      // Windows has no POSIX permission bits; Node reports 0o666 for every regular file.
+      expect(fs.statSync(`${process.env.MCPHUB_SETTING_PATH}.approvals.json`).mode & 0o777).toBe(
+        0o600,
+      );
+    }
   });
 
   it('fails closed on corrupt storage instead of forgetting revocations or overwriting state', async () => {
@@ -124,9 +127,11 @@ dbSuite('PostgreSQL OAuth approval persistence', () => {
       username: row.username,
       clientId: row.clientId,
       approvalId: row.id,
+      resource: row.resource,
     });
     const tokens = await new OAuthTokenDaoDbImpl().findByUsername(row.username);
     expect(tokens[0].approvalId).toBe(row.id);
+    expect(tokens[0].resource).toBe(row.resource);
     await new OAuthApprovalDaoDbImpl().deleteByUserAndClient(row.username, row.clientId);
     expect(await new OAuthApprovalDaoDbImpl().findById(tokens[0].approvalId!)).toBeNull();
   });
@@ -140,10 +145,12 @@ dbSuite('PostgreSQL OAuth approval persistence', () => {
         clientId: row.clientId,
         approvalId: row.id,
         redirectUri: row.redirectUri,
+        resource: row.resource,
       };
       const a = await saveAuthorizationCode(payload);
       const b = await saveAuthorizationCode({ ...payload, username: 'bob' });
       expect((await getAuthorizationCode(a))?.approvalId).toBe(row.id);
+      expect((await getAuthorizationCode(a))?.resource).toBe(row.resource);
       await revokeUserClientAuthorizationCodes(row.username, row.clientId);
       expect(await getAuthorizationCode(a)).toBeUndefined();
       expect(await getAuthorizationCode(b)).toBeDefined();

@@ -1,3 +1,8 @@
+const mockGoogleCloudEmbedding = jest.fn();
+jest.mock('../../src/services/googleCloudEmbeddingService.js', () => ({
+  generateGoogleCloudEmbedding: mockGoogleCloudEmbedding,
+}));
+
 const mockVectorRepository = {
   countByServerNameAndModel: jest.fn(),
   getToolIdentityByServerNameAndModel: jest.fn(),
@@ -42,6 +47,7 @@ jest.mock('../../src/db/connection.js', () => ({
 }));
 
 jest.mock('../../src/utils/smartRouting.js', () => ({
+  ...jest.requireActual('../../src/utils/smartRouting.js'),
   getSmartRoutingConfig: mockGetSmartRoutingConfig,
 }));
 
@@ -74,14 +80,68 @@ jest.mock('openai', () => ({
 
 import {
   buildToolSetHash,
+  clearQueryEmbeddingCache,
   removeServerToolEmbeddings,
   removeToolEmbeddings,
   saveToolsAsVectorEmbeddings,
   searchToolsByVector,
 } from '../../src/services/vectorSearchService.js';
+import { QueryEmbeddingCache } from '../../src/services/queryEmbeddingCache.js';
+import { createHash } from 'node:crypto';
 
 describe('vectorSearchService', () => {
+  it('uses Google Cloud ADC for query embeddings and caches by project and location', async () => {
+    mockGetSmartRoutingConfig.mockResolvedValue({
+      enabled: true,
+      dbUrl: 'postgres://localhost/test',
+      embeddingProvider: 'google_gemini',
+      googleCloudProject: 'nitraai',
+      googleCloudLocation: 'us-central1',
+      embeddingModel: 'gemini-embedding-001',
+      embeddingDimensions: 768,
+    });
+    mockGoogleCloudEmbedding.mockResolvedValue([0.1, 0.2, 0.3]);
+    mockVectorRepository.searchSimilar.mockResolvedValue([]);
+    await searchToolsByVector('find pod logs');
+    await searchToolsByVector('find pod logs');
+    expect(mockGoogleCloudEmbedding).toHaveBeenCalledTimes(1);
+    expect(mockGoogleCloudEmbedding).toHaveBeenCalledWith('find pod logs', 'query', {
+      project: 'nitraai',
+      location: 'us-central1',
+      model: 'gemini-embedding-001',
+      dimensions: 768,
+    });
+    mockGetSmartRoutingConfig.mockResolvedValue({
+      enabled: true,
+      dbUrl: 'postgres://localhost/test',
+      embeddingProvider: 'google_gemini',
+      googleCloudProject: 'another-project',
+      googleCloudLocation: 'us-central1',
+      embeddingModel: 'gemini-embedding-001',
+      embeddingDimensions: 768,
+    });
+    await searchToolsByVector('find pod logs');
+    expect(mockGoogleCloudEmbedding).toHaveBeenCalledTimes(2);
+    mockGetSmartRoutingConfig.mockResolvedValue({
+      enabled: true,
+      dbUrl: 'postgres://localhost/test',
+      embeddingProvider: 'google_gemini',
+      googleCloudProject: 'another-project',
+      googleCloudLocation: 'europe-west4',
+      embeddingModel: 'gemini-embedding-001',
+      embeddingDimensions: 768,
+    });
+    await searchToolsByVector('find pod logs');
+    expect(mockGoogleCloudEmbedding).toHaveBeenCalledTimes(3);
+    expect(mockGoogleCloudEmbedding).toHaveBeenLastCalledWith(
+      'find pod logs',
+      'query',
+      expect.objectContaining({ project: 'another-project', location: 'europe-west4' }),
+    );
+  });
+
   beforeEach(() => {
+    clearQueryEmbeddingCache();
     jest.clearAllMocks();
     mockEmbeddingCreate.mockReset();
     mockOpenAIConstructor.mockReset();
@@ -267,6 +327,7 @@ describe('vectorSearchService', () => {
       ['tool'],
       ['chat'],
       ['chat:chat-read'],
+      'text-embedding-3-small',
     );
     mockVectorRepository.searchSimilar.mockClear();
     expect(await searchToolsByVector('read messages', 1, 0.3, ['chat'], [])).toEqual([]);
@@ -833,6 +894,52 @@ describe('vectorSearchService', () => {
     expect(mockAxiosPost.mock.calls[0][1]).toMatchObject({ dimensions: 768 });
   });
 
+  it('sets a request timeout on the Azure embedding call', async () => {
+    mockGetSmartRoutingConfig.mockResolvedValue({
+      enabled: true,
+      dbUrl: 'postgres://localhost/test',
+      embeddingProvider: 'azure_openai',
+      embeddingDimensions: 768,
+      llmProviderApiKey: 'sk-for-truncation',
+      azureOpenaiEndpoint: 'https://example.openai.azure.com',
+      azureOpenaiApiKey: 'azure-key',
+      azureOpenaiApiVersion: '2024-02-15-preview',
+      azureOpenaiEmbeddingDeployment: 'my-embedding',
+      azureOpenaiEmbeddingModel: 'text-embedding-3-small',
+    });
+    mockAxiosPost.mockResolvedValue({ data: { data: [{ embedding: [1, 2, 3] }] } });
+    mockVectorRepository.countByServerNameAndModel.mockResolvedValue(0);
+    mockVectorRepository.saveEmbedding.mockResolvedValue({});
+    mockVectorRepository.deleteStaleToolEmbeddings.mockResolvedValue(0);
+    mockGetAppDataSource.mockReturnValue({
+      isInitialized: true,
+      query: jest.fn(async (sql: string) => {
+        if (sql.includes('format_type')) {
+          return [{ formatted_type: 'vector(3)', atttypmod: 3 }];
+        }
+        if (sql.includes('SELECT atttypmod as dimensions')) {
+          return [{ dimensions: 3 }];
+        }
+        if (sql.includes('GROUP BY dimensions, model')) {
+          return [{ dimensions: 3, model: 'text-embedding-3-small', count: 1 }];
+        }
+        return [];
+      }),
+    });
+
+    await saveToolsAsVectorEmbeddings('redis', [
+      {
+        name: 'redis-get',
+        description: 'Get a cache value',
+        inputSchema: {},
+      } as any,
+    ]);
+
+    // axios waits forever by default (timeout 0), so a stalled endpoint would hang the sync.
+    expect(mockAxiosPost.mock.calls[0][2]).toMatchObject({ timeout: expect.any(Number) });
+    expect(mockAxiosPost.mock.calls[0][2].timeout).toBeGreaterThan(0);
+  });
+
   it('does not forward dimensions on the Azure path for non-MRL models (issue #1131)', async () => {
     mockGetSmartRoutingConfig.mockResolvedValue({
       enabled: true,
@@ -925,6 +1032,302 @@ describe('vectorSearchService', () => {
     expect(mockVectorRepository.deleteByServerName).toHaveBeenCalledWith('redis');
   });
 
+  describe('query embedding cache', () => {
+    const openAIConfig = {
+      enabled: true,
+      embeddingProvider: 'openai',
+      embeddingModel: 'text-embedding-3-small',
+      llmProviderBaseUrl: 'https://query-cache.example.com/v1',
+      llmProviderApiKey: 'openai-query-cache-test-secret',
+    };
+    const azureConfig = {
+      ...openAIConfig,
+      embeddingProvider: 'azure_openai',
+      azureOpenaiEndpoint: 'https://query-cache.openai.azure.com',
+      azureOpenaiEmbeddingDeployment: 'embeddings',
+      azureOpenaiApiVersion: '2024-02-15-preview',
+      azureOpenaiEmbeddingModel: 'text-embedding-3-small',
+      azureOpenaiApiKey: 'azure-query-cache-test-secret',
+    };
+    const query = (text = 'find files') => searchToolsByVector(text, 10, 0.3);
+
+    beforeEach(() => {
+      mockGetSmartRoutingConfig.mockResolvedValue(openAIConfig);
+      mockVectorRepository.searchSimilar.mockResolvedValue([]);
+      mockEmbeddingCreate.mockResolvedValue({ data: [{ embedding: [3, 4] }] });
+      mockAxiosPost.mockResolvedValue({ data: { data: [{ embedding: [4, 3] }] } });
+    });
+
+    it('reuses the same provider vector across whitespace variants', async () => {
+      await query('  find   files ');
+      await query();
+      await query();
+
+      expect(mockEmbeddingCreate).toHaveBeenCalledTimes(1);
+      expect(mockEmbeddingCreate).toHaveBeenCalledWith(
+        expect.objectContaining({ input: 'find files' }),
+      );
+      expect(mockOpenAIConstructor).toHaveBeenCalledTimes(1);
+      expect(mockVectorRepository.searchSimilar).toHaveBeenCalledTimes(6);
+    });
+
+    it('serves cache hits without waiting for configured provider pacing', async () => {
+      await query();
+      mockGetSmartRoutingConfig.mockResolvedValue({ ...openAIConfig, basePacingDelayMs: 60_000 });
+      const timer = jest.spyOn(global, 'setTimeout').mockImplementation((callback) => {
+        callback();
+        return {} as ReturnType<typeof setTimeout>;
+      });
+      try {
+        await query();
+        expect(timer).not.toHaveBeenCalled();
+        expect(mockEmbeddingCreate).toHaveBeenCalledTimes(1);
+      } finally {
+        timer.mockRestore();
+      }
+    });
+
+    it('coalesces concurrent queries on an empty cache', async () => {
+      await Promise.all([query(), query(), query()]);
+
+      expect(mockEmbeddingCreate).toHaveBeenCalledTimes(1);
+      expect(mockVectorRepository.searchSimilar).toHaveBeenCalledTimes(6);
+    });
+
+    it('reuses a vector across groups and queries the repository with each group scope', async () => {
+      const tools = [
+        { serverName: 'files', toolName: 'files::list', id: 'files:files::list' },
+        { serverName: 'files', toolName: 'files::delete', id: 'files:files::delete' },
+        { serverName: 'backup', toolName: 'backup::find', id: 'backup:backup::find' },
+      ];
+      mockVectorRepository.searchSimilar.mockImplementation(
+        async (
+          _embedding: number[],
+          limit: number,
+          _threshold: number,
+          contentTypes: string[],
+          serverNames?: string[],
+          allowedToolIds?: string[],
+        ) => {
+          if (!contentTypes.includes('tool')) return [];
+          return tools
+            .filter(
+              ({ serverName, id }) =>
+                (!serverNames || serverNames.includes(serverName)) &&
+                (!allowedToolIds || allowedToolIds.includes(id)),
+            )
+            .slice(0, limit)
+            .map(({ serverName, toolName }) => ({
+              embedding: { metadata: { serverName, toolName }, text_content: toolName },
+              similarity: 0.8,
+            }));
+        },
+      );
+
+      const files = await searchToolsByVector(
+        'find files',
+        5,
+        0.3,
+        ['files'],
+        ['files:files::list'],
+      );
+      const backups = await searchToolsByVector(
+        'find files',
+        5,
+        0.3,
+        ['backup'],
+        ['backup:backup::find'],
+      );
+
+      expect(files.map(({ toolName }) => toolName)).toEqual(['files::list']);
+      expect(backups.map(({ toolName }) => toolName)).toEqual(['backup::find']);
+      expect(mockEmbeddingCreate).toHaveBeenCalledTimes(1);
+      const vector = [0.6, 0.8];
+      expect(mockVectorRepository.searchSimilar.mock.calls).toEqual([
+        [vector, 5, 0.3, ['tool'], ['files'], ['files:files::list'], 'text-embedding-3-small'],
+        [vector, 50, 0.1, ['server'], ['files'], undefined, 'text-embedding-3-small'],
+        [vector, 5, 0.3, ['tool'], ['backup'], ['backup:backup::find'], 'text-embedding-3-small'],
+        [vector, 50, 0.1, ['server'], ['backup'], undefined, 'text-embedding-3-small'],
+      ]);
+    });
+
+    it.each([
+      ['embeddingModel', 'text-embedding-3-large'],
+      ['embeddingDimensions', 512],
+      ['embeddingDimensionsApiPassthrough', true],
+      ['embeddingQueryPrefix', 'query: '],
+      ['llmProviderBaseUrl', 'https://other-embedding.example.com/v1'],
+      ['embeddingMaxTokens', 20],
+      ['embeddingEncodingFormat', 'float'],
+      ['llmProviderApiKey', 'openai-rotated-test-secret'],
+    ])('isolates OpenAI query vectors when %s changes', async (field, value) => {
+      await query();
+      mockGetSmartRoutingConfig.mockResolvedValue({ ...openAIConfig, [field]: value });
+      await query();
+      await query();
+
+      expect(mockEmbeddingCreate).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['azureOpenaiEndpoint', 'https://other-embedding.openai.azure.com'],
+      ['azureOpenaiEmbeddingDeployment', 'another-deployment'],
+      ['azureOpenaiApiVersion', '2025-01-01-preview'],
+      ['azureOpenaiEmbeddingModel', 'text-embedding-3-large'],
+      ['azureOpenaiApiKey', 'azure-rotated-test-secret'],
+      ['embeddingDimensions', 512],
+      ['embeddingDimensionsApiPassthrough', true],
+      ['embeddingMaxTokens', 20],
+    ])('isolates Azure query vectors when %s changes', async (field, value) => {
+      mockGetSmartRoutingConfig.mockResolvedValue(azureConfig);
+      await query();
+      mockGetSmartRoutingConfig.mockResolvedValue({ ...azureConfig, [field]: value });
+      await query();
+      await query();
+
+      expect(mockAxiosPost).toHaveBeenCalledTimes(2);
+      expect(mockEmbeddingCreate).not.toHaveBeenCalled();
+    });
+
+    it('isolates providers when the active configuration switches', async () => {
+      await query();
+      mockGetSmartRoutingConfig.mockResolvedValue(azureConfig);
+      await query();
+      await query();
+      mockGetSmartRoutingConfig.mockResolvedValue(openAIConfig);
+      await query();
+
+      expect(mockEmbeddingCreate).toHaveBeenCalledTimes(1);
+      expect(mockAxiosPost).toHaveBeenCalledTimes(1);
+      const toolVectors = mockVectorRepository.searchSimilar.mock.calls
+        .filter(([, , , types]) => types.includes('tool'))
+        .map(([vector]) => vector);
+      expect(toolVectors).toEqual([
+        [0.6, 0.8],
+        [0.8, 0.6],
+        [0.8, 0.6],
+        [0.6, 0.8],
+      ]);
+    });
+
+    it('retries the provider after a failed query', async () => {
+      mockEmbeddingCreate.mockRejectedValueOnce({ status: 401 });
+      await query();
+      expect(mockVectorRepository.searchSimilar).not.toHaveBeenCalled();
+
+      await query();
+      await query();
+      expect(mockEmbeddingCreate).toHaveBeenCalledTimes(2);
+      expect(mockVectorRepository.searchSimilar).toHaveBeenCalledTimes(4);
+    });
+
+    it.each([
+      ['llmProviderApiKey', openAIConfig, mockEmbeddingCreate],
+      ['azureOpenaiApiKey', azureConfig, mockAxiosPost],
+      ['azureOpenaiEndpoint', azureConfig, mockAxiosPost],
+    ] as const)(
+      'bypasses the query cache when %s is missing',
+      async (missing, config, providerCall) => {
+        const getOrCreate = jest.spyOn(QueryEmbeddingCache.prototype, 'getOrCreate');
+        try {
+          mockGetSmartRoutingConfig.mockResolvedValue({ ...config, [missing]: '' });
+          await query();
+          await query();
+          expect(getOrCreate).not.toHaveBeenCalled();
+          expect(providerCall).not.toHaveBeenCalled();
+          expect(mockVectorRepository.searchSimilar.mock.calls[0][0]).toHaveLength(100);
+
+          mockGetSmartRoutingConfig.mockResolvedValue(config);
+          await query();
+          await query();
+          expect(providerCall).toHaveBeenCalledTimes(1);
+          expect(mockVectorRepository.searchSimilar.mock.calls[4][0]).toHaveLength(2);
+        } finally {
+          getOrCreate.mockRestore();
+        }
+      },
+    );
+
+    it('stores credential digests and bounded hashed query keys without retaining long queries', async () => {
+      const getOrCreate = jest.spyOn(QueryEmbeddingCache.prototype, 'getOrCreate');
+      try {
+        const longQueryBase = 'a'.repeat(50_000);
+        const longQueryA = `${longQueryBase} alpha`;
+        const longQueryB = `${longQueryBase} beta`;
+
+        await query(longQueryA);
+        await query(longQueryA);
+        await query(longQueryB);
+
+        mockGetSmartRoutingConfig.mockResolvedValue(azureConfig);
+        await query(longQueryA);
+        await query(longQueryA);
+
+        expect(mockEmbeddingCreate).toHaveBeenCalledTimes(2);
+        expect(mockAxiosPost).toHaveBeenCalledTimes(1);
+
+        const keys = getOrCreate.mock.calls.map(([key]) => key);
+        expect(keys).toHaveLength(5);
+        for (const key of keys) {
+          expect(key.length).toBeLessThan(1024);
+          expect(key).not.toContain(longQueryBase);
+          expect(key).not.toContain(openAIConfig.llmProviderApiKey);
+          expect(key).not.toContain(azureConfig.azureOpenaiApiKey);
+        }
+        const [openAIKeyA, , openAIKeyB, azureKeyA] = keys;
+        expect(openAIKeyA).not.toBe(openAIKeyB);
+        expect(openAIKeyA).toContain(
+          createHash('sha256').update(openAIConfig.llmProviderApiKey).digest('hex'),
+        );
+        expect(openAIKeyA).toContain(createHash('sha256').update(longQueryA).digest('hex'));
+        expect(azureKeyA).toContain(
+          createHash('sha256').update(azureConfig.azureOpenaiApiKey).digest('hex'),
+        );
+        expect(azureKeyA).toContain(createHash('sha256').update(longQueryA).digest('hex'));
+      } finally {
+        getOrCreate.mockRestore();
+      }
+    });
+
+    it.each([undefined, [], [NaN], [Infinity], ['3'], 'invalid'])(
+      'rejects malformed Azure vectors %j without caching and recovers on the next request',
+      async (badEmbedding) => {
+        mockGetSmartRoutingConfig.mockResolvedValue(azureConfig);
+        mockVectorRepository.searchSimilar.mockClear();
+        mockAxiosPost.mockResolvedValueOnce({ data: { data: [{ embedding: badEmbedding }] } });
+
+        await expect(query()).resolves.toEqual([]);
+        expect(mockVectorRepository.searchSimilar).not.toHaveBeenCalled();
+
+        await expect(query()).resolves.toEqual([]);
+        await expect(query()).resolves.toEqual([]);
+        expect(mockAxiosPost).toHaveBeenCalledTimes(2);
+        expect(mockVectorRepository.searchSimilar).toHaveBeenCalledTimes(4);
+      },
+    );
+
+    it('bypasses the cache for document embeddings with the same input as a query', async () => {
+      const text = 'redis-get Get a cache value';
+      const tools = [{ name: 'redis-get', description: 'Get a cache value', inputSchema: {} }];
+      mockVectorRepository.countByServerNameAndModel.mockResolvedValue(0);
+      mockVectorRepository.saveEmbedding.mockResolvedValue({});
+      mockVectorRepository.deleteStaleToolEmbeddings.mockResolvedValue(0);
+      mockEmbeddingCreate.mockResolvedValue({
+        data: [{ embedding: new Array<number>(100).fill(0.1) }],
+      });
+
+      await query(text);
+      await saveToolsAsVectorEmbeddings('redis', tools);
+      await saveToolsAsVectorEmbeddings('redis', tools);
+      await query(text);
+
+      const matchingCalls = mockEmbeddingCreate.mock.calls.filter(
+        ([payload]) => payload.input === text,
+      );
+      expect(matchingCalls).toHaveLength(3);
+    });
+  });
+
   describe('embedding encoding negotiation', () => {
     let endpoint = 0;
     beforeEach(() => {
@@ -939,7 +1342,7 @@ describe('vectorSearchService', () => {
       mockVectorRepository.searchSimilar.mockResolvedValue([]);
       mockEmbeddingCreate.mockResolvedValue({ data: [{ embedding: [3, 4] }] });
     });
-    const query = () => searchToolsByVector('find a tool', 10, 0.3);
+    const query = (text = 'find a tool') => searchToolsByVector(text, 10, 0.3);
     const formats = () =>
       mockEmbeddingCreate.mock.calls.map(([payload]) => payload.encoding_format);
     const rejection = {
@@ -961,12 +1364,13 @@ describe('vectorSearchService', () => {
         ['tool'],
         undefined,
         undefined,
+        'text-embedding-3-small',
       );
     });
 
     it('negotiates once for concurrent requests and caches the successful request format', async () => {
       mockEmbeddingCreate.mockRejectedValueOnce(rejection);
-      await Promise.all([query(), query(), query()]);
+      await Promise.all([query(), query('find a server'), query('list all tools')]);
       expect(formats()).toEqual(['base64', 'float', 'float', 'float']);
     });
 
@@ -974,7 +1378,7 @@ describe('vectorSearchService', () => {
       mockEmbeddingCreate.mockRejectedValue(rejection);
       mockEmbeddingPost.mockResolvedValue({ data: [{ embedding: [3, 4] }] });
       await query();
-      await query();
+      await query('find a server');
       expect(formats()).toEqual(['base64', 'float']);
       expect(mockEmbeddingPost).toHaveBeenCalledTimes(2);
       expect(mockEmbeddingPost).toHaveBeenCalledWith('/embeddings', {
@@ -1073,6 +1477,7 @@ describe('vectorSearchService', () => {
         ['tool'],
         undefined,
         undefined,
+        'text-embedding-3-small',
       );
     });
 
@@ -1088,7 +1493,7 @@ describe('vectorSearchService', () => {
       await query();
       mockEmbeddingCreate.mockRejectedValueOnce(rejection);
       mockEmbeddingPost.mockResolvedValue({ data: [{ embedding: [3, 4] }] });
-      await query();
+      await query('find a server');
       expect(formats()).toEqual(['base64', 'float', 'float']);
       expect(mockEmbeddingPost).toHaveBeenCalledTimes(1);
     });
@@ -1250,6 +1655,105 @@ describe('vectorSearchService', () => {
       expect(withoutOverride).not.toBe(withOverride);
     });
   });
+  describe('scheduler and provider queue integration', () => {
+    it('prevents stale post-delete writes when cleanup runs during paused embedding generation', async () => {
+      const { enqueueServerCleanup, enqueueServerSync, waitForIdle } = await import(
+        '../../src/services/embeddingSyncScheduler.js'
+      );
+      const tool = {
+        name: 'redis-get',
+        description: 'Read a key',
+        inputSchema: { type: 'object', properties: {} },
+      };
+      mockGetSmartRoutingConfig.mockResolvedValue({
+        enabled: true,
+        dbUrl: 'postgres://localhost/test',
+        embeddingProvider: 'openai',
+        embeddingModel: 'text-embedding-3-small',
+        llmProviderBaseUrl: 'https://scheduler-cleanup.example.com/v1',
+        llmProviderApiKey: 'sk-test',
+        basePacingDelayMs: 0,
+      });
+      mockVectorRepository.countByServerNameAndModel.mockResolvedValue(0);
+
+      let signalStarted!: () => void;
+      let resumeGeneration!: () => void;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
+      const paused = new Promise<void>((resolve) => {
+        resumeGeneration = resolve;
+      });
+      const response = { data: [{ embedding: new Array(100).fill(0.1) }] };
+      mockEmbeddingCreate
+        .mockImplementationOnce(async () => {
+          signalStarted();
+          await paused;
+          return response;
+        })
+        .mockResolvedValue(response);
+
+      const syncPromise = enqueueServerSync('redis', [tool]);
+      await started;
+
+      // Server is deleted while generation is in flight.
+      const cleanupPromise = enqueueServerCleanup('redis');
+      resumeGeneration();
+
+      await Promise.all([syncPromise, cleanupPromise]);
+      await waitForIdle();
+
+      expect(mockVectorRepository.saveEmbedding).not.toHaveBeenCalled();
+      expect(mockVectorRepository.deleteByServerName).toHaveBeenCalledWith('redis');
+    });
+
+    it('keeps real provider calls serialized through the provider queue barrier', async () => {
+      const { enqueueServerSync, waitForIdle } = await import(
+        '../../src/services/embeddingSyncScheduler.js'
+      );
+      mockGetSmartRoutingConfig.mockResolvedValue({
+        enabled: true,
+        dbUrl: 'postgres://localhost/test',
+        embeddingProvider: 'openai',
+        embeddingModel: 'text-embedding-3-small',
+        llmProviderBaseUrl: 'https://scheduler-provider-queue.example.com/v1',
+        llmProviderApiKey: 'sk-test',
+        basePacingDelayMs: 0,
+      });
+      mockVectorRepository.countByServerNameAndModel.mockResolvedValue(0);
+      mockVectorRepository.searchSimilar.mockResolvedValue([]);
+
+      let concurrentProviderCalls = 0;
+      let maxConcurrentProviderCalls = 0;
+      const response = { data: [{ embedding: new Array(100).fill(0.1) }] };
+
+      mockEmbeddingCreate.mockImplementation(async () => {
+        concurrentProviderCalls += 1;
+        maxConcurrentProviderCalls = Math.max(maxConcurrentProviderCalls, concurrentProviderCalls);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        concurrentProviderCalls -= 1;
+        return response;
+      });
+
+      const tool = {
+        name: 'redis-get',
+        description: 'Read a key',
+        inputSchema: { type: 'object', properties: {} },
+      };
+
+      // Run a scheduled sync concurrently with a direct vector search query:
+      // both must pass through withEmbeddingQueue so provider calls never overlap.
+      await Promise.all([
+        enqueueServerSync('redis', [tool]),
+        searchToolsByVector('find redis tool', 5, 0.3),
+      ]);
+      await waitForIdle();
+
+      expect(mockEmbeddingCreate).toHaveBeenCalled();
+      expect(maxConcurrentProviderCalls).toBe(1);
+    });
+  });
+
   it.each([false, true])(
     'paces serialized encoding attempts (transient failure: %s)',
     async (retryFirst) => {

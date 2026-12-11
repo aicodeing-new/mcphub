@@ -44,6 +44,32 @@ let isHealthy = false;
 let lastHealthCheckError: Error | null = null;
 let reconnectionInProgress = false;
 let reconnectionPromise: Promise<DataSource> | null = null;
+const databaseCloseHooks = new Set<() => Promise<void> | void>();
+const databaseOpenHooks = new Set<() => Promise<void> | void>();
+
+export const registerDatabaseCloseHook = (hook: () => Promise<void> | void): (() => void) => {
+  databaseCloseHooks.add(hook);
+  return () => {
+    databaseCloseHooks.delete(hook);
+  };
+};
+
+export const registerDatabaseOpenHook = (hook: () => Promise<void> | void): (() => void) => {
+  databaseOpenHooks.add(hook);
+  return () => {
+    databaseOpenHooks.delete(hook);
+  };
+};
+
+const runDatabaseOpenHooks = async (): Promise<void> => {
+  for (const hook of databaseOpenHooks) {
+    try {
+      await hook();
+    } catch (hookError) {
+      logger.warn('Database open hook failed:', hookError);
+    }
+  }
+};
 
 // Helper function to create required PostgreSQL extensions
 const createRequiredExtensions = async (dataSource: DataSource): Promise<void> => {
@@ -162,6 +188,8 @@ export const getAppDataSource = (): DataSource => {
   return scopedDataSource(appDataSource);
 };
 
+export const isDatabaseInitialized = (): boolean => Boolean(appDataSource?.isInitialized);
+
 // Reconnect the database using the current DataSource configuration
 export const reconnectDatabase = async (): Promise<DataSource> => {
   try {
@@ -196,6 +224,8 @@ export const initializeDatabase = async (): Promise<DataSource> => {
     // Start health check after successful initialization
     isHealthy = true;
     startHealthCheck();
+
+    await runDatabaseOpenHooks();
 
     return result;
   } catch (error) {
@@ -440,6 +470,7 @@ export const getDatabaseHealth = (): {
 
 // Perform a health check on the database connection
 export const checkDatabaseHealth = async (): Promise<boolean> => {
+  if (reconnectionInProgress) return false;
   if (!appDataSource) {
     isHealthy = false;
     lastHealthCheckError = new Error('Database not initialized');
@@ -531,6 +562,7 @@ const attemptReconnection = (): Promise<DataSource> => {
 
   const promise = (async () => {
     reconnectionInProgress = true;
+    isHealthy = false;
     logger.log('[DB Reconnect] Starting reconnection attempt...');
 
     try {
@@ -563,6 +595,9 @@ const attemptReconnection = (): Promise<DataSource> => {
 
       let lastError: Error | null = null;
       for (let attempt = 1; attempt <= CONNECTION_CONFIG.maxConnectionRetries; attempt++) {
+        const attemptSource = dataSource;
+        const attemptOptions = { ...dataSource.options };
+        let initialization: Promise<void> = Promise.resolve();
         try {
           logger.log(
             `[DB Reconnect] Connection attempt ${attempt}/${CONNECTION_CONFIG.maxConnectionRetries}...`,
@@ -572,33 +607,43 @@ const attemptReconnection = (): Promise<DataSource> => {
           // transaction and can block on locks held by live traffic, leaving a
           // connection stuck in `idle in transaction` and blocking pool
           // teardown. The schema is already synchronized from startup (#1205).
-          await initializeWithGroupNameCheck(dataSource, { skipSynchronize: true });
+          initialization = initializeWithGroupNameCheck(attemptSource, { skipSynchronize: true });
+          await withTimeout(
+            initialization,
+            CONNECTION_CONFIG.connectionTimeout,
+            `[DB Reconnect] initialization timed out after ${CONNECTION_CONFIG.connectionTimeout}ms`,
+          );
           registerPostgresVectorType(dataSource);
           appDataSource = dataSource;
 
           logger.log('[DB Reconnect] Successfully reconnected to database');
           isHealthy = true;
           lastHealthCheckError = null;
+          await runDatabaseOpenHooks();
           return dataSource;
         } catch (error) {
           lastError = error instanceof Error ? error : new Error(String(error));
           logger.warn(`[DB Reconnect] Attempt ${attempt} failed: ${lastError.message}`);
 
-          if (dataSource.isInitialized) {
-            try {
-              await withTimeout(
-                dataSource.destroy(),
-                CONNECTION_CONFIG.destroyTimeout,
-                `[DB Reconnect] Cleanup destroy() timed out after ${CONNECTION_CONFIG.destroyTimeout}ms`,
-              );
-            } catch (destroyError: any) {
-              logger.warn(
-                '[DB Reconnect] Error cleaning up partially initialized connection:',
-                destroyError.message,
-              );
-              dataSource = new DataSource({ ...dataSource.options });
-              appDataSource = dataSource;
-            }
+          // A timed-out initialization still runs. Isolate it, preserve the original
+          // options, and dispose it even if it only finishes after the next retry.
+          dataSource = new DataSource(attemptOptions);
+          appDataSource = dataSource;
+          try {
+            await withTimeout(
+              initialization
+                .catch(() => {})
+                .then(async () => {
+                  if (attemptSource.isInitialized) await attemptSource.destroy();
+                }),
+              CONNECTION_CONFIG.destroyTimeout,
+              `[DB Reconnect] Cleanup timed out after ${CONNECTION_CONFIG.destroyTimeout}ms`,
+            );
+          } catch (destroyError: any) {
+            logger.warn(
+              '[DB Reconnect] Error cleaning up partially initialized connection:',
+              destroyError.message,
+            );
           }
 
           if (attempt < CONNECTION_CONFIG.maxConnectionRetries) {
@@ -634,6 +679,14 @@ const attemptReconnection = (): Promise<DataSource> => {
 export const closeDatabase = async (): Promise<void> => {
   // Stop health checks first
   stopHealthCheck();
+
+  for (const hook of databaseCloseHooks) {
+    try {
+      await hook();
+    } catch (error) {
+      logger.warn('Database close hook failed:', error);
+    }
+  }
 
   if (appDataSource && appDataSource.isInitialized) {
     await appDataSource.destroy();

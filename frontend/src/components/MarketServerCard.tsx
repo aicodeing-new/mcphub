@@ -1,11 +1,20 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Zap } from 'lucide-react';
+import { Check, Star, Zap } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { MarketServer } from '@/types';
 
 interface MarketServerCardProps {
-  server: MarketServer;
-  onClick: (server: MarketServer) => void;
+  server: Pick<
+    MarketServer,
+    'name' | 'display_name' | 'author' | 'description' | 'categories' | 'tags' | 'is_official'
+  > &
+    Partial<Pick<MarketServer, 'tools'>>;
+  to: string;
+  stars?: number;
+  toolCount?: number;
+  transports?: string[];
+  featured?: boolean;
 }
 
 const getInitials = (name: string) =>
@@ -16,35 +25,27 @@ const getInitials = (name: string) =>
     .toUpperCase()
     .slice(0, 2);
 
-const MarketServerCard: React.FC<MarketServerCardProps> = ({ server, onClick }) => {
+const MarketServerCard: React.FC<MarketServerCardProps> = ({
+  server,
+  to,
+  stars,
+  toolCount,
+  transports,
+  featured,
+}) => {
   const { t } = useTranslation();
   const tags = (server.tags || []).slice(0, 3);
   const category = server.categories?.[0];
+  const indexedTools = toolCount ?? server.tools?.length ?? 0;
 
   return (
-    <div
-      className="hub-card flex flex-col cursor-pointer transition-colors h-full overflow-hidden"
-      onClick={() => onClick(server)}
-      onMouseEnter={(e) => (e.currentTarget.style.borderColor = 'var(--hub-ink-2)')}
-      onMouseLeave={(e) => (e.currentTarget.style.borderColor = 'var(--hub-line)')}
+    <Link
+      to={to}
+      className="hub-card flex min-w-0 flex-col transition-colors h-full overflow-hidden hover:border-[var(--hub-ink-2)]"
     >
       <div className="p-3.5 flex-1 flex flex-col gap-2.5">
         <div className="flex items-center gap-2">
-          <div
-            className="hub-mono"
-            style={{
-              width: 28,
-              height: 28,
-              borderRadius: 7,
-              background: 'var(--hub-ink)',
-              color: 'var(--hub-bg)',
-              display: 'grid',
-              placeItems: 'center',
-              fontWeight: 600,
-              fontSize: 13,
-              flexShrink: 0,
-            }}
-          >
+          <div className="hub-mono hub-market-avatar">
             {getInitials(server.display_name || server.name)[0] || '?'}
           </div>
           <div className="flex-1 min-w-0">
@@ -57,7 +58,7 @@ const MarketServerCard: React.FC<MarketServerCardProps> = ({ server, onClick }) 
               </span>
               {server.is_official && (
                 <span
-                  className="inline-flex items-center gap-0.5"
+                  className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap"
                   style={{
                     fontSize: 10,
                     color: 'var(--hub-accent)',
@@ -73,17 +74,19 @@ const MarketServerCard: React.FC<MarketServerCardProps> = ({ server, onClick }) 
                 </span>
               )}
             </div>
-            <div
-              className="hub-mono truncate"
-              style={{ fontSize: 11, color: 'var(--hub-ink-3)' }}
-            >
+            <div className="hub-mono truncate" style={{ fontSize: 11, color: 'var(--hub-ink-3)' }}>
               @{server.author?.name || t('market.unknown')}
             </div>
           </div>
+          {featured && (
+            <span className="shrink-0 self-start whitespace-nowrap rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-900 dark:bg-[oklch(0.3_0.04_80)] dark:text-[oklch(0.78_0.08_80)]">
+              {t('registry.featured')}
+            </span>
+          )}
         </div>
 
         <div
-          className="flex-1 line-clamp-2"
+          className="flex-1 line-clamp-2 break-words"
           style={{ fontSize: 12.5, color: 'var(--hub-ink-2)', lineHeight: 1.5 }}
         >
           {server.description}
@@ -92,15 +95,7 @@ const MarketServerCard: React.FC<MarketServerCardProps> = ({ server, onClick }) 
         {tags.length > 0 && (
           <div className="flex gap-1 flex-wrap">
             {tags.map((tag) => (
-              <span
-                key={tag}
-                className="hub-tag"
-                style={{
-                  background: 'oklch(0.96 0.04 145)',
-                  color: 'oklch(0.4 0.1 145)',
-                  border: 0,
-                }}
-              >
+              <span key={tag} className="hub-tag hub-market-tag">
                 #{tag}
               </span>
             ))}
@@ -116,17 +111,27 @@ const MarketServerCard: React.FC<MarketServerCardProps> = ({ server, onClick }) 
         }}
       >
         <div
-          className="hub-mono flex items-center gap-3"
+          className="hub-mono flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1"
           style={{ fontSize: 11.5, color: 'var(--hub-ink-3)' }}
         >
-          <span className="inline-flex items-center gap-1">
-            <Zap size={11} />
-            {server.tools?.length ?? 0} {t('server.tools').toLowerCase()}
-          </span>
+          {stars !== undefined && stars > 0 && (
+            <span className="inline-flex items-center gap-1">
+              <Star size={11} /> {stars.toLocaleString()}
+            </span>
+          )}
+          {indexedTools > 0 && (
+            <span className="inline-flex items-center gap-1">
+              <Zap size={11} />
+              {indexedTools.toLocaleString()} {t('server.tools').toLowerCase()}
+            </span>
+          )}
           {category && <span className="truncate">{category}</span>}
+          {transports?.map((transport) => (
+            <span key={transport}>{transport}</span>
+          ))}
         </div>
       </div>
-    </div>
+    </Link>
   );
 };
 

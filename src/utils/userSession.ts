@@ -9,12 +9,32 @@ import { safeCompare } from './safeCompare.js';
 export const getUserSessionVersion = (user: IUser): string =>
   createHash('sha256').update(`${user.username}\0${user.password}`).digest('hex');
 
+export const DASHBOARD_TOKEN_EXPIRY = '24h';
+
+/** Signs the dashboard session token returned by every local sign-in method. */
+export const signDashboardToken = (user: IUser): string =>
+  jwt.sign(
+    {
+      user: {
+        username: user.username,
+        sessionVersion: getUserSessionVersion(user),
+        suspendedAt: user.suspendedAt,
+        isAdmin: user.isAdmin || false,
+      },
+    },
+    JWT_SECRET,
+    { expiresIn: DASHBOARD_TOKEN_EXPIRY },
+  );
+
 export const resolveUserSession = async (session: unknown): Promise<IUser | null> => {
   if (!session || typeof session !== 'object') return null;
   const { username, sessionVersion } = session as Record<string, unknown>;
   if (typeof username !== 'string' || typeof sessionVersion !== 'string') return null;
   const user = await getUserDao().findByUsername(username);
-  return user && user.password && safeCompare(getUserSessionVersion(user), sessionVersion)
+  return user &&
+    !user.disabled &&
+    user.password &&
+    safeCompare(getUserSessionVersion(user), sessionVersion)
     ? user
     : null;
 };
@@ -26,5 +46,7 @@ export const resolveJwtUser = async (token: string): Promise<IUser | null> => {
   } catch {
     return null;
   }
-  return typeof payload === 'object' ? resolveUserSession(payload.user) : null;
+  if (typeof payload !== 'object') return null;
+  const user = await resolveUserSession(payload.user);
+  return user && user.suspendedAt === payload.user.suspendedAt ? user : null;
 };

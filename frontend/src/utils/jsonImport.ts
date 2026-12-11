@@ -1,4 +1,5 @@
 import type { ServerConfig } from '../types';
+import { normalizeTags, SERVER_TAG_MAX_LENGTH } from './serverTags';
 
 export interface ImportJsonFormat {
   mcpServers: Record<string, ServerConfig>;
@@ -35,6 +36,7 @@ const KNOWN_KEYS = new Set<keyof ServerConfig | string>([
   'headers',
   'options',
   'openapi',
+  'graphql',
   'oauth',
   'enabled',
   'visibility',
@@ -46,6 +48,9 @@ const KNOWN_KEYS = new Set<keyof ServerConfig | string>([
   'prompts',
   'passthroughHeaders',
   'proxy',
+  'tags',
+  'repositoryUrl',
+  'documentationUrl',
 ]);
 
 /**
@@ -106,6 +111,17 @@ export const normalizeImportedServers = (parsed: ImportJsonFormat): NormalizeRes
     } else if (config.type === 'openapi') {
       normalizedConfig.type = 'openapi';
       normalizedConfig.openapi = config.openapi;
+    } else if (config.type === 'graphql') {
+      normalizedConfig.type = 'graphql';
+      normalizedConfig.graphql = config.graphql;
+      if (!config.url) {
+        issues.push({
+          name,
+          message: `"graphql" servers require a "url" field for the endpoint.`,
+        });
+        continue;
+      }
+      normalizedConfig.url = config.url;
     } else if (config.type === undefined || config.type === 'stdio') {
       // A url without a recognized remote type is a common mistake (e.g.
       // "type":"http"). Only treat as stdio when there is no url.
@@ -136,12 +152,47 @@ export const normalizeImportedServers = (parsed: ImportJsonFormat): NormalizeRes
       // Unknown/unsupported type such as "http".
       const suggestion = REMOTE_TYPES.includes(String(config.type))
         ? ''
-        : ` Did you mean "streamable-http"? Supported types: stdio, sse, streamable-http, openapi.`;
+        : ` Did you mean "streamable-http"? Supported types: stdio, sse, streamable-http, openapi, graphql.`;
       issues.push({
         name,
         message: `unsupported type "${config.type}".${suggestion}`,
       });
       continue;
+    }
+
+    if (config.tags !== undefined) {
+      if (!Array.isArray(config.tags) || !config.tags.every((tag) => typeof tag === 'string')) {
+        issues.push({ name, message: `"tags" must be an array of strings.` });
+        continue;
+      }
+      const tags = normalizeTags(config.tags);
+      const tooLong = tags.find((tag) => tag.length > SERVER_TAG_MAX_LENGTH);
+      if (tooLong) {
+        issues.push({
+          name,
+          message: `tag "${tooLong}" is longer than ${SERVER_TAG_MAX_LENGTH} characters.`,
+        });
+        continue;
+      }
+      if (tags.length > 0) {
+        normalizedConfig.tags = tags;
+      }
+    }
+
+    for (const field of ['repositoryUrl', 'documentationUrl'] as const) {
+      const value = config[field];
+      if (value === undefined) {
+        continue;
+      }
+      if (typeof value !== 'string') {
+        issues.push({ name, message: `"${field}" must be a string URL.` });
+        continue;
+      }
+      const trimmed = value.trim();
+      if (!trimmed) {
+        continue;
+      }
+      normalizedConfig[field] = trimmed;
     }
 
     servers.push({ name, config: normalizedConfig });

@@ -33,6 +33,9 @@ export class SystemConfig {
   @Column({ type: 'simple-json', nullable: true })
   mcpRouter?: Record<string, any>;
 
+  @Column({ type: 'boolean', nullable: true })
+  normalizeToolNames?: boolean;
+
   @Column({ type: 'varchar', length: 10, nullable: true })
   nameSeparator?: string;
 
@@ -53,6 +56,12 @@ export class SystemConfig {
 
   @Column({ type: 'simple-json', nullable: true })
   activityLog?: Record<string, any>;
+
+  @Column({ type: 'simple-json', nullable: true })
+  audit?: import('../../types/index.js').SystemConfig['audit'];
+
+  @Column({ type: 'simple-json', nullable: true })
+  fileStaging?: import('../../types/index.js').FileStagingSettings;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamp' })
   createdAt: Date;

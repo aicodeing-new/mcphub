@@ -1,4 +1,5 @@
-import type { EnvVar, ServerConfig, ServerFormData } from '../types';
+import type { EnvVar, ServerConfig, ServerFormData, ServerValueKeys } from '../types';
+import { normalizeTags } from './serverTags';
 
 type ServerType = NonNullable<ServerConfig['type']>;
 
@@ -7,19 +8,14 @@ interface BuildServerPayloadInput {
   serverType: ServerType;
   envVars: EnvVar[];
   headerVars: EnvVar[];
+  originalKeys?: ServerValueKeys;
 }
 
 const buildKeyValueRecord = (vars: EnvVar[]): Record<string, string> => {
-  const record: Record<string, string> = {};
-
-  vars.forEach(({ key, value }) => {
-    const trimmedKey = key.trim();
-    if (trimmedKey) {
-      record[trimmedKey] = value;
-    }
-  });
-
-  return record;
+  return Object.fromEntries(
+    vars.filter(({ key, retain, missing }) => key.trim() && !retain && !missing)
+      .map(({ key, value }) => [key.trim(), value]),
+  );
 };
 
 const parseCommaSeparatedList = (value?: string): string[] => {
@@ -115,6 +111,8 @@ const buildOAuthConfig = (
   if (authorizationEndpoint) nextOAuth.authorizationEndpoint = authorizationEndpoint;
   if (tokenEndpoint) nextOAuth.tokenEndpoint = tokenEndpoint;
   if (resource) nextOAuth.resource = resource;
+  if (oauth.authorizationParams && Object.keys(oauth.authorizationParams).length > 0)
+    nextOAuth.authorizationParams = oauth.authorizationParams;
 
   // Faithful pass-through of the non-editable OAuth sub-fields: the
   // `dynamicRegistration` sub-object (RFC7591) plus `revocationEndpoint`
@@ -169,7 +167,11 @@ const buildOpenApiConfig = (formData: ServerFormData): NonNullable<ServerConfig[
     }
   }
 
-  if (formData.openapi?.securityType && formData.openapi.securityType !== 'none') {
+  if (
+    formData.oauth?.identityMode !== 'personal' &&
+    formData.openapi?.securityType &&
+    formData.openapi.securityType !== 'none'
+  ) {
     openapi.security = {
       type: formData.openapi.securityType,
       ...(formData.openapi.securityType === 'apiKey' && {
@@ -210,12 +212,9 @@ const buildOpenApiConfig = (formData: ServerFormData): NonNullable<ServerConfig[
     };
   }
 
-  // Separate credential for the spec document download (#1079). Only emitted
-  // when explicitly enabled; absent means "share the main `security`". oauth2
-  // here is a static token only — the dynamic client-credentials fetch exists
-  // just for the main `security`.
+  // Omitted spec security inherits API credentials. Explicit `none` downloads anonymously.
   const specSecurityType = formData.openapi?.specSecurityType;
-  if (specSecurityType && specSecurityType !== 'none') {
+  if (specSecurityType) {
     openapi.specSecurity = {
       type: specSecurityType,
       ...(specSecurityType === 'apiKey' && {
@@ -242,11 +241,82 @@ const buildOpenApiConfig = (formData: ServerFormData): NonNullable<ServerConfig[
   return openapi;
 };
 
+const buildGraphQLConfig = (formData: ServerFormData): NonNullable<ServerConfig['graphql']> => {
+  const graphql: NonNullable<ServerConfig['graphql']> = {
+    passthroughHeaders: parseCommaSeparatedList(formData.graphql?.passthroughHeaders),
+  };
+
+  if (formData.graphql?.schemaInputMode === 'path') {
+    graphql.schemaPath = formData.graphql.schemaPath?.trim() || '';
+  } else {
+    graphql.schema = formData.graphql?.schema || '';
+  }
+
+  // The root bounds every file-backed source, so an operation that reads from a
+  // file needs it even when the schema itself is inline.
+  const root = formData.graphql?.root?.trim();
+  if (root) {
+    graphql.root = root;
+  }
+
+  const operations = (formData.graphql?.operations ?? []).map((operation) => ({
+    ...(operation.inputMode === 'path'
+      ? { path: operation.path?.trim() || undefined }
+      : { document: operation.document?.trim() || undefined }),
+    description: operation.description?.trim() || undefined,
+  }));
+  if (operations.length > 0) {
+    graphql.operations = operations;
+  }
+
+  const securityType = formData.graphql?.securityType;
+  if (securityType && securityType !== 'none') {
+    const oauth2TokenUrl = formData.graphql?.oauth2TokenUrl?.trim();
+    const oauth2ClientId = formData.graphql?.oauth2ClientId?.trim();
+    const oauth2ClientSecret = formData.graphql?.oauth2ClientSecret?.trim();
+    const oauth2Token = formData.graphql?.oauth2Token?.trim();
+
+    graphql.security = {
+      type: securityType,
+      ...(securityType === 'apiKey' && {
+        apiKey: {
+          name: formData.graphql?.apiKeyName || '',
+          in: formData.graphql?.apiKeyIn || 'header',
+          value: formData.graphql?.apiKeyValue || '',
+        },
+      }),
+      ...(securityType === 'http' && {
+        http: {
+          scheme: formData.graphql?.httpScheme || 'bearer',
+          credentials: formData.graphql?.httpCredentials || '',
+        },
+      }),
+      ...(securityType === 'oauth2' && {
+        oauth2: {
+          ...(oauth2TokenUrl && { tokenUrl: oauth2TokenUrl }),
+          ...(oauth2ClientId && { clientId: oauth2ClientId }),
+          ...(oauth2ClientSecret && { clientSecret: oauth2ClientSecret }),
+          ...(oauth2Token && { token: oauth2Token }),
+        },
+      }),
+      ...(securityType === 'openIdConnect' && {
+        openIdConnect: {
+          url: formData.graphql?.openIdConnectUrl || '',
+          token: formData.graphql?.openIdConnectToken || '',
+        },
+      }),
+    };
+  }
+
+  return graphql;
+};
+
 export const buildServerPayload = ({
   formData,
   serverType,
   envVars,
   headerVars,
+  originalKeys,
 }: BuildServerPayloadInput) => {
   const env = buildKeyValueRecord(envVars);
   const headers = buildKeyValueRecord(headerVars);
@@ -256,6 +326,11 @@ export const buildServerPayload = ({
   const config: Partial<ServerConfig> = {
     type: serverType,
     description,
+    tags: normalizeTags(formData.tags),
+    // Optional metadata links (#1495). The backend validates the URL shape, so an
+    // empty field is sent as undefined to clear a previously stored link.
+    repositoryUrl: formData.repositoryUrl?.trim() || undefined,
+    documentationUrl: formData.documentationUrl?.trim() || undefined,
     options,
     visibility: formData.visibility ?? 'private',
     sharedWithUserGroups:
@@ -284,11 +359,22 @@ export const buildServerPayload = ({
     // Round-trip the stored proxychains config (no in-form editor) so an edit
     // of any other field does not drop it and force an avoidable reload.
     proxy: formData.proxy,
+    // Per-tool file staging and the server staging declaration (#1056) have no
+    // in-form editors in PR1 either; dropping them here would silently disable
+    // staging for every server edited in the dashboard.
+    tools: formData.tools,
+    staging: formData.staging,
   };
 
-  if (serverType === 'openapi') {
+  if (serverType === 'graphql') {
+    config.url = formData.graphql?.endpoint?.trim() || '';
+    config.headers = headers;
+    config.graphql = buildGraphQLConfig(formData);
+  } else if (serverType === 'openapi') {
     config.headers = headers;
     config.openapi = buildOpenApiConfig(formData);
+    if (formData.oauth?.identityMode === 'personal')
+      config.oauth = buildOAuthConfig(formData.oauth);
   } else if (serverType === 'sse' || serverType === 'streamable-http') {
     const keepAliveEnabled = formData.keepAlive?.enabled === true;
 
@@ -305,6 +391,21 @@ export const buildServerPayload = ({
     config.command = formData.command.trim();
     config.args = formData.args;
     config.env = env;
+  }
+
+  for (const [field, rows] of [['env', envVars], ['headers', headerVars]] as const) {
+    if (config[field] === undefined) continue;
+    const visible = rows.filter((row) => row.visible && !row.missing && row.key.trim())
+      .map((row) => row.key.trim());
+    const retained = rows.filter((row) => row.retain && row.key.trim()).map((row) => row.key);
+    if (visible.length) (config.visibleValues ??= {})[field] = visible;
+    if (retained.length) (config.retainValues ??= {})[field] = retained;
+    if (originalKeys) {
+      const currentKeys = new Set(rows.map((row) => row.retain ? row.key : row.key.trim()));
+      (config.removeValues ??= {})[field] = (originalKeys[field] ?? [])
+        .filter((key) => !currentKeys.has(key));
+      config.visibleValues ??= {};
+    }
   }
 
   return {

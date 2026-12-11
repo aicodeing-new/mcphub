@@ -1,6 +1,6 @@
 import React, { createContext, useState, useEffect, useRef, useCallback, useContext } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Server, ApiResponse } from '@/types';
+import { Server, ServerConfig, ApiResponse } from '@/types';
 import { createServerPollingPolicy } from '@/utils/serverPolling';
 import { applyServerListPatch } from '@/utils/serverListState';
 import { disconnectServerOAuth as disconnectServerOAuthRequest } from '@/services/serverOAuthService';
@@ -25,30 +25,14 @@ const getInitialServersPerPage = (): number => {
   return VALID_PAGE_SIZES.has(parsed) ? parsed : DEFAULT_SERVERS_PER_PAGE;
 };
 
-// Pagination info type
-interface PaginationInfo {
-  page: number;
-  limit: number;
-  total: number;
-  totalPages: number;
-  hasNextPage: boolean;
-  hasPrevPage: boolean;
-}
-
-type ServerListResponse = ApiResponse<Server[]> & {
-  pagination?: PaginationInfo;
-  allServers?: Server[];
-};
-
 // Context type definition
 interface ServerContextType {
-  servers: Server[];
   allServers: Server[]; // All servers without pagination, for Dashboard, Groups, Settings
   error: string | null;
   setError: (error: string | null) => void;
   isLoading: boolean;
+  hasLoadedServers: boolean;
   fetchAttempts: number;
-  pagination: PaginationInfo | null;
   currentPage: number;
   serversPerPage: number;
   setCurrentPage: (page: number) => void;
@@ -72,13 +56,11 @@ const ServerContext = createContext<ServerContextType | undefined>(undefined);
 export const ServerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { t } = useTranslation();
   const { auth } = useAuth();
-  const [servers, setServers] = useState<Server[]>([]);
   const [allServers, setAllServers] = useState<Server[]>([]); // All servers without pagination
   const [error, setError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [isInitialLoading, setIsInitialLoading] = useState(true);
+  const [hasLoadedServers, setHasLoadedServers] = useState(false);
   const [fetchAttempts, setFetchAttempts] = useState(0);
-  const [pagination, setPagination] = useState<PaginationInfo | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [serversPerPage, setServersPerPage] = useState(getInitialServersPerPage);
 
@@ -98,32 +80,10 @@ export const ServerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   };
 
-  const applyServerResponse = useCallback((serverData: ServerListResponse | Server[]) => {
-    if (serverData && !Array.isArray(serverData) && serverData.success && Array.isArray(serverData.data)) {
-      setServers(serverData.data);
-      setAllServers(Array.isArray(serverData.allServers) ? serverData.allServers : serverData.data);
-      setPagination(serverData.pagination ?? null);
-      return;
-    }
-
-    if (Array.isArray(serverData)) {
-      setServers(serverData);
-      setAllServers(serverData);
-      setPagination(null);
-      return;
-    }
-
-    console.error('Invalid server data format', { serverData });
-    setServers([]);
-    setAllServers([]);
-    setPagination(null);
-  }, []);
-
   useEffect(() => {
     if (!auth.isAuthenticated) {
-      setServers([]);
       setAllServers([]);
-      setIsInitialLoading(false);
+      setHasLoadedServers(false);
       setError(null);
       return;
     }
@@ -136,33 +96,24 @@ export const ServerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const fetchServers = async () => {
       let delay: number;
       try {
-        const params = new URLSearchParams({
-          page: currentPage.toString(),
-          limit: serversPerPage.toString(),
-        });
-        const response = (await apiGet(`/servers?${params}`, {
+        const response = (await apiGet('/servers', {
           signal: controller.signal,
-        })) as ServerListResponse | Server[];
+        })) as ApiResponse<Server[]> | Server[];
         if (!active) return;
         if (!Array.isArray(response) && (!response.success || !Array.isArray(response.data))) {
           throw new Error('Invalid server list response');
         }
-        const all = Array.isArray(response)
-          ? response
-          : Array.isArray(response.allServers)
-            ? response.allServers
-            : response.data!;
+        const all = Array.isArray(response) ? response : response.data!;
         delay = policy.success(all);
         lastFetchTimeRef.current = Date.now();
-        applyServerResponse(response);
-        setIsInitialLoading(false);
+        setAllServers(all);
+        setHasLoadedServers(true);
         setFetchAttempts(0);
         setError(null);
       } catch (err) {
         if (!active) return;
         delay = policy.failure();
         setFetchAttempts((attempts) => attempts + 1);
-        setIsInitialLoading(false);
         console.error('Error fetching servers', { err });
         setError(t(!navigator.onLine ? 'errors.network' : 'errors.serverFetch'));
       }
@@ -175,18 +126,7 @@ export const ServerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       controller.abort();
       clearTimer();
     };
-  }, [auth.isAuthenticated, applyServerResponse, refreshKey, t, currentPage, serversPerPage]);
-
-  useEffect(() => {
-    if (!pagination) {
-      return;
-    }
-
-    const totalPages = Math.max(1, pagination.totalPages || 1);
-    if (currentPage > totalPages) {
-      setCurrentPage(totalPages);
-    }
-  }, [pagination, currentPage]);
+  }, [auth.isAuthenticated, refreshKey, t]);
 
   // Manually trigger refresh (always refreshes)
   const triggerRefresh = useCallback(() => {
@@ -206,7 +146,7 @@ export const ServerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     console.log('[ServerContext] refreshIfNeeded called', { timeSinceLastFetch });
 
     // Only refresh if enough time has passed since last fetch
-    if (timeSinceLastFetch >= MIN_REFRESH_INTERVAL) {
+    if (lastFetchTimeRef.current > 0 && timeSinceLastFetch >= MIN_REFRESH_INTERVAL) {
       console.log('[ServerContext] Triggering refresh after minimum interval', {
         minRefreshInterval: MIN_REFRESH_INTERVAL,
       });
@@ -290,7 +230,6 @@ export const ServerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           return false;
         }
 
-        setServers((prev) => applyServerListPatch(prev, server.name, { enabled }));
         setAllServers((prev) => applyServerListPatch(prev, server.name, { enabled }));
         setRefreshKey((prevKey) => prevKey + 1);
         return true;
@@ -311,7 +250,7 @@ export const ServerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           name: string;
           status: string;
           tools: any[];
-          config: Record<string, any>;
+          config: ServerConfig;
         }> = await apiGet(`/servers/${encodedServerName}`);
 
         if (!serverData || !serverData.success || !serverData.data?.config) {
@@ -319,9 +258,14 @@ export const ServerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           return false;
         }
 
+        const config = serverData.data.config;
         const result = await apiPut(`/servers/${encodedServerName}`, {
           config: {
-            ...serverData.data.config,
+            ...config,
+            env: undefined,
+            headers: undefined,
+            removeValues: { env: [], headers: [] },
+            expectedVisibleValues: config.visibleValues ?? {},
             visibility,
           },
         });
@@ -331,7 +275,6 @@ export const ServerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           return false;
         }
 
-        setServers((prev) => applyServerListPatch(prev, server.name, { visibility }));
         setAllServers((prev) => applyServerListPatch(prev, server.name, { visibility }));
         setRefreshKey((prevKey) => prevKey + 1);
         return true;
@@ -434,13 +377,12 @@ export const ServerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, []);
 
   const value: ServerContextType = {
-    servers,
     allServers,
     error,
     setError,
-    isLoading: isInitialLoading,
+    isLoading: auth.isAuthenticated && !hasLoadedServers && fetchAttempts === 0,
+    hasLoadedServers,
     fetchAttempts,
-    pagination,
     currentPage,
     serversPerPage,
     setCurrentPage: handlePageChange,

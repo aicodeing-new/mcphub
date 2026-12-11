@@ -3,6 +3,8 @@ import { ServerDao, ServerConfigWithName, PaginatedResult } from './index.js';
 import { ServerRepository } from '../db/repositories/ServerRepository.js';
 import { ServerConfig } from '../types/index.js';
 import {
+  readStoredMetadataUrl,
+  readStoredServerTags,
   unpackStartOnDemandOptions,
   mirrorStartOnDemandIntoOptions,
 } from '../utils/serverConfigPersistence.js';
@@ -94,11 +96,16 @@ export class ServerDaoDbImpl implements ServerDao {
       name: entity.name,
       type: entity.type,
       description: entity.description,
+      tags: entity.tags,
+      repositoryUrl: entity.repositoryUrl,
+      documentationUrl: entity.documentationUrl,
       url: entity.url,
       command: entity.command,
+      requiresStdioOwnerGrant: entity.requiresStdioOwnerGrant === true,
       args: entity.args,
       env: entity.env,
       headers: entity.headers,
+      visibleValues: entity.visibleValues ?? undefined,
       enabled: entity.enabled !== undefined ? entity.enabled : true,
       owner: entity.owner,
       visibility: entity.visibility ?? 'private',
@@ -108,12 +115,14 @@ export class ServerDaoDbImpl implements ServerDao {
       keepAliveInterval: entity.keepAliveInterval,
       protocolNegotiation: entity.protocolNegotiation,
       tools: entity.tools,
+      staging: entity.staging,
       prompts: entity.prompts,
       resources: entity.resources,
       options,
       oauth: entity.oauth,
       proxy: entity.proxy,
       openapi: entity.openapi,
+      graphql: entity.graphql,
       passthroughHeaders: entity.passthroughHeaders,
       perSessionClient: entity.perSessionClient,
       credentialTemplate: entity.credentialTemplate,
@@ -148,11 +157,16 @@ export class ServerDaoDbImpl implements ServerDao {
 
     assignNullable('type');
     assignNullable('description');
+    assignNullable('tags');
+    assignNullable('repositoryUrl');
+    assignNullable('documentationUrl');
     assignNullable('url');
     assignNullable('command');
+    assign('requiresStdioOwnerGrant');
     assignNullable('args');
     assignNullable('env');
     assignNullable('headers');
+    assignNullable('visibleValues');
     assign('enabled');
     assignNullable('owner');
     assign('visibility');
@@ -164,11 +178,13 @@ export class ServerDaoDbImpl implements ServerDao {
     assignNullable('keepAliveInterval');
     assignNullable('protocolNegotiation');
     assignNullable('tools');
+    assignNullable('staging');
     assignNullable('prompts');
     assignNullable('resources');
     assignNullable('oauth');
     assignNullable('proxy');
     assignNullable('openapi');
+    assignNullable('graphql');
     assignNullable('passthroughHeaders');
     assignNullable('perSessionClient');
     assignNullable('credentialTemplate');
@@ -255,7 +271,7 @@ export class ServerDaoDbImpl implements ServerDao {
 
   async updateTools(
     name: string,
-    tools: Record<string, { enabled: boolean; description?: string; hiddenParams?: string[] }>,
+    tools: NonNullable<ServerConfig['tools']>,
   ): Promise<boolean> {
     const result = await this.update(name, { tools });
     return result !== null;
@@ -291,11 +307,16 @@ export class ServerDaoDbImpl implements ServerDao {
     name: string;
     type?: string;
     description?: string;
+    tags?: string[];
+    repositoryUrl?: string;
+    documentationUrl?: string;
     url?: string;
     command?: string;
+    requiresStdioOwnerGrant?: boolean;
     args?: string[];
     env?: Record<string, string>;
     headers?: Record<string, string>;
+    visibleValues?: ServerConfig['visibleValues'];
     enabled: boolean;
     owner?: string;
     visibility?: 'private' | 'group' | 'public';
@@ -303,13 +324,15 @@ export class ServerDaoDbImpl implements ServerDao {
     sharedWithUsers?: string[];
     enableKeepAlive?: boolean;
     keepAliveInterval?: number;
-    tools?: Record<string, { enabled: boolean; description?: string; hiddenParams?: string[] }>;
+    tools?: ServerConfig['tools'];
+    staging?: ServerConfig['staging'];
     prompts?: Record<string, { enabled: boolean; description?: string }>;
     resources?: Record<string, { enabled: boolean; description?: string }>;
     options?: Record<string, any>;
     oauth?: Record<string, any>;
     proxy?: Record<string, any>;
     openapi?: Record<string, any>;
+    graphql?: Record<string, any>;
     passthroughHeaders?: string[];
     protocolNegotiation?: ServerConfig['protocolNegotiation'];
     perSessionClient?: boolean;
@@ -328,13 +351,22 @@ export class ServerDaoDbImpl implements ServerDao {
     return {
       id: server.id,
       name: server.name,
-      type: server.type as 'stdio' | 'sse' | 'streamable-http' | 'openapi' | undefined,
+      type: server.type as 'stdio' | 'sse' | 'streamable-http' | 'openapi' | 'graphql' | undefined,
       description: server.description,
+      tags: readStoredServerTags(server.name, server.tags),
+      repositoryUrl: readStoredMetadataUrl(server.name, 'repositoryUrl', server.repositoryUrl),
+      documentationUrl: readStoredMetadataUrl(
+        server.name,
+        'documentationUrl',
+        server.documentationUrl,
+      ),
       url: server.url,
       command: server.command,
+      ...(server.requiresStdioOwnerGrant === true ? { requiresStdioOwnerGrant: true } : {}),
       args: server.args,
       env: server.env,
       headers: server.headers,
+      visibleValues: server.visibleValues,
       enabled: server.enabled,
       owner: server.owner,
       visibility: server.visibility ?? 'private',
@@ -344,12 +376,14 @@ export class ServerDaoDbImpl implements ServerDao {
       keepAliveInterval: server.keepAliveInterval,
       protocolNegotiation: server.protocolNegotiation ?? undefined,
       tools: server.tools,
+      staging: server.staging,
       prompts: server.prompts,
       resources: server.resources,
       options,
       oauth: server.oauth,
       proxy: server.proxy,
       openapi: server.openapi,
+      graphql: server.graphql,
       passthroughHeaders: server.passthroughHeaders,
       perSessionClient: server.perSessionClient,
       credentialTemplate: server.credentialTemplate,

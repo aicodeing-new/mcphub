@@ -9,13 +9,16 @@ import {
 import { getDataService } from './services.js';
 import { UserContextService } from './userContextService.js';
 import { getGroupDao, getServerDao, getSystemConfigDao } from '../dao/index.js';
+import { runAfterTransactionCommit, withDatabaseSavepoint } from '../db/transactionContext.js';
 import { logger } from '../utils/logger.js';
 
 // Group edits change capability exposure, not upstream connection configuration.
 const broadcastGroupListsChanged = (): void => {
-  broadcastToolListChanged();
-  broadcastPromptListChanged();
-  broadcastResourceListChanged();
+  void runAfterTransactionCommit(() => {
+    broadcastToolListChanged();
+    broadcastPromptListChanged();
+    broadcastResourceListChanged();
+  });
 };
 
 // Helper function to normalize group servers configuration
@@ -160,10 +163,10 @@ export const createGroup = async (
   owner?: string,
   access: Pick<
     IGroup,
-    'visibility' | 'sharedWithUsers' | 'sharedWithUserGroups' | 'instructions'
+    'visibility' | 'sharedWithUsers' | 'sharedWithUserGroups' | 'instructions' | 'skillsDelivery'
   > = {},
 ): Promise<IGroup | null> => {
-  try {
+  return withDatabaseSavepoint(async () => {
     const groupDao = getGroupDao();
 
     if (validateGroupAccess(access)) return null;
@@ -184,6 +187,7 @@ export const createGroup = async (
       name,
       description,
       ...(access.instructions ? { instructions: access.instructions } : {}),
+      ...(access.skillsDelivery ? { skillsDelivery: access.skillsDelivery } : {}),
       servers: validServers,
       owner: owner || 'admin',
       visibility: access.visibility ?? 'private',
@@ -195,10 +199,10 @@ export const createGroup = async (
 
     const createdGroup = await groupDao.create(newGroup);
     return createdGroup;
-  } catch (error) {
+  }).catch((error) => {
     logger.error('Failed to create group:', error);
     return null;
-  }
+  });
 };
 
 // Update an existing group
@@ -439,7 +443,9 @@ export const updateServerToolsInGroup = async (
     const updatedGroup = await groupDao.update(groupId, { servers: normalizedServers });
 
     if (updatedGroup) {
-      broadcastToolListChanged();
+      void runAfterTransactionCommit(() => {
+        broadcastToolListChanged();
+      });
     }
 
     return updatedGroup;

@@ -9,6 +9,14 @@ Group Management in MCPHub allows you to organize your MCP servers into logical 
 
 ## Core Concepts
 
+### Publish built-in prompts and resources
+
+Administrators can search for and select built-in prompts and resources in the **Prompts** and **Resources** tabs when creating or editing a group. The selection takes effect when you click **Create** or **Save**. Selecting a globally published item restricts it to this group. In the item editor, **Publish globally** retains legacy visibility. Turn it off to select groups. An empty selection publishes nowhere. Membership does not enable a paused item.
+
+The group card counts enabled built-ins available through MCP, including globally published items. Editor tab counts reflect the current selections, including unsaved changes. Manage group Skill assignments in the **Skills** tab of the editor.
+
+Group publication applies to MCP discovery and retrieval, including smart group routes. Authenticated dashboard and management API users retain catalog access. The item API accepts stable group IDs in `groupIds`, with `null` for global publication and `[]` for no groups.
+
 ### What are Groups?
 
 Groups are named collections of MCP servers that can be accessed through dedicated endpoints. Instead of connecting to all servers at once, AI clients can connect to specific groups to access only relevant tools.
@@ -316,7 +324,7 @@ Set it with the group's `instructions` field (dashboard, `POST`/`PUT
 - `/mcp/{group}`: for a group with several servers, the group's text alone.
   For a single-server group, the group's text followed by the server's own
   upstream instructions (a single-server group already forwarded those).
-- `/mcp/$smart/{group}`: the group's text.
+- `/mcp/$smart/{group}`: the group's text, after the built-in Smart Routing hints (see [Initialize Instructions](/features/smart-routing#initialize-instructions)).
 
 Bare `/mcp/$smart`, the global route and server-name routes have no group, so
 they send no group instructions. Clients read instructions once per session:
@@ -629,6 +637,12 @@ System bearer keys (`kind: 'system'`) use their configured operator scope withou
 user-based group or server visibility. A system key with `accessType: 'all'` can therefore
 access private groups and servers; scoped system keys remain limited to their configured
 scope. System keys do not establish a user identity or provide personal credentials.
+
+A key that reaches a group only because every member server is in its scope
+(`accessType: 'servers'`, or `custom` without an allowed group) holds no grant on the group
+itself, so content published to that group — Skills, built-in prompts, and built-in
+resources — stays out of reach on that group's routes. Name the group in `allowedGroups`
+to grant it.
 
 Group lists, details, and server configuration responses omit servers the caller cannot
 access, including their names, aliases, and capability selections. When an owner replaces

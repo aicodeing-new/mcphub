@@ -217,4 +217,40 @@ describe('initMiddlewares', () => {
     expect(auth).toHaveBeenCalled();
     expect(userContextMiddleware).toHaveBeenCalled();
   });
+
+  it('forwards a rejected auth check to the error handler instead of leaving the request hanging', async () => {
+    (isApiAuthExemptPath as jest.Mock).mockReturnValue(false);
+    const failure = new Error('system config unavailable');
+    (auth as jest.Mock).mockImplementationOnce(() => Promise.reject(failure));
+
+    const app = {
+      use: jest.fn(),
+    } as any;
+
+    initMiddlewares(app);
+
+    const authMiddleware = app.use.mock.calls[3][1];
+    const next = jest.fn();
+
+    await authMiddleware({ path: '/servers' }, {}, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(next).toHaveBeenCalledWith(failure);
+    expect(userContextMiddleware).not.toHaveBeenCalled();
+  });
+
+  it.each(['/health', '/livez', '/readyz'])(
+    'lets %s reach its handler without reading unavailable configuration',
+    async (path) => {
+      mockGetSystemConfig.mockImplementationOnce(() => new Promise(() => {}));
+      const app = { use: jest.fn() } as any;
+      initMiddlewares(app);
+      const next = jest.fn();
+      await app.use.mock.calls[1][0]({ path }, {}, next);
+      expect(mockGetSystemConfig).not.toHaveBeenCalled();
+      expect(mockGetCachedSystemConfig).not.toHaveBeenCalled();
+      expect(mockExpressJson).not.toHaveBeenCalled();
+      expect(next).toHaveBeenCalledTimes(1);
+    },
+  );
 });

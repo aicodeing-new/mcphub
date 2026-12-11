@@ -1,3 +1,4 @@
+import type { SkillsDeliveryMode } from './hostedSkill.js';
 import type { FakeIpException } from './network.js';
 import type { ToolPolicyRule, PolicyDecision } from './toolPolicy.js';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
@@ -25,13 +26,23 @@ export interface CapabilityCacheStatus {
 
 // User interface
 export interface IUser {
+  disabled?: boolean;
+  /** Last suspension time and dashboard session generation. */
+  suspendedAt?: string;
   userGroups?: string[];
   username: string;
   password: string;
   isAdmin?: boolean;
+  allowStdioInstall?: boolean;
   email?: string | null;
   ssoUserId?: string | null;
+  /** Stable identity for per-principal paths (DB users); never rendered. */
+  id?: string;
+  /** File-mode stable salt for per-principal paths; generated on first use. */
+  stagingSalt?: string;
 }
+
+export type { SkillsDeliveryMode } from './hostedSkill.js';
 
 // Group interface for server grouping
 export interface IGroup {
@@ -42,6 +53,7 @@ export interface IGroup {
   name: string; // Display name of the group
   description?: string; // Optional description of the group
   instructions?: string; // Sent as the MCP initialize instructions on this group's routes
+  skillsDelivery?: SkillsDeliveryMode; // How Skills are delivered on this group's routes (default: 'native')
   servers: string[] | IGroupServerConfig[]; // Array of server names or server configurations that belong to this group
   owner?: string; // Owner of the group, defaults to 'admin' user
 }
@@ -217,6 +229,7 @@ export interface BetterAuthProviderToggle {
 export interface BetterAuthOidcProviderConfig extends BetterAuthProviderToggle {
   providerId?: string; // Provider identifier used by Better Auth generic OAuth plugin
   discoveryUrl?: string; // OIDC discovery URL for a local issuer
+  logoutRedirectUrl?: string; // Public URL registered with the issuer for post-logout redirection
   scopes?: string[]; // Requested scopes for login
   pkce?: boolean; // Enable/disable PKCE for the provider
   prompt?:
@@ -278,6 +291,24 @@ export interface ToolPolicyAudit extends PolicyDecision {
   groupId?: string;
 }
 
+/**
+ * Global file staging settings (#1056). Disabled by default; PR1 exposes them
+ * through the API only, the dashboard UI ships in PR2.
+ */
+export interface FileStagingSettings {
+  enabled: boolean;
+  maxFileBytes: number;
+  inlineMaxBytes: number;
+  perUserQuotaBytes: number;
+  globalQuotaBytes: number;
+  ttlHours: number;
+  downloadTtlSeconds: number;
+  /** Lifetime of a one-time browser upload link (#1056 PR2). */
+  uploadTtlSeconds: number;
+  maxFilesPerUser: number;
+  cleanupIntervalMinutes: number;
+}
+
 export interface SystemConfig {
   dashboardName?: string;
   toolPolicies?: ToolPolicyRule[];
@@ -296,6 +327,8 @@ export interface SystemConfig {
     skipAuth?: boolean; // Controls whether the dashboard requires login
   };
   install?: {
+    skillImportProxy?: string; // direct, server, or an HTTP(S) proxy URL
+    allowUserSkillImport?: boolean; // Allow non-admin users to import Skills (default: false)
     pythonIndexUrl?: string; // Python package repository URL (UV_DEFAULT_INDEX)
     npmRegistry?: string; // NPM registry URL (npm_config_registry)
     baseUrl?: string; // Base URL for group card copy operations
@@ -308,6 +341,7 @@ export interface SystemConfig {
     title?: string; // Title header for MCPRouter API requests
     baseUrl?: string; // Base URL for MCPRouter API (default: https://api.mcprouter.to/v1)
   };
+  normalizeToolNames?: boolean; // Opt-in OpenAI-compatible downstream tool names (default: false)
   nameSeparator?: string; // Separator used between server name and tool/prompt name (default: '-')
   oauth?: OAuthProviderConfig; // OAuth provider configuration for upstream MCP servers
   oauthServer?: OAuthServerConfig; // OAuth authorization server configuration for MCPHub itself
@@ -331,6 +365,10 @@ export interface SystemConfig {
     // Defaults to true.
     storeToolPayload?: boolean;
   };
+  audit?: {
+    retentionDays?: number;
+  };
+  fileStaging?: FileStagingSettings;
 }
 
 export interface UserConfig {
@@ -376,14 +414,45 @@ export interface OAuthClientApproval {
   expiresAt: string;
 }
 
+/**
+ * A WebAuthn credential (passkey) registered to a local dashboard user. Runtime
+ * state like OAuth approvals: kept out of declarative settings and exports.
+ */
+export interface UserPasskey {
+  id: string;
+  username: string;
+  /** Base64URL credential ID reported by the authenticator. */
+  credentialId: string;
+  /** Base64URL COSE public key. */
+  publicKey: string;
+  counter: number;
+  transports?: string[] | null;
+  /** Base64URL WebAuthn user handle, shared by all passkeys of one user. */
+  userHandle: string;
+  /** RP ID the credential is scoped to. */
+  rpId: string;
+  /**
+   * The owner's session version at registration. Like JWTs and OAuth grants, a
+   * passkey stops working when the password changes or the account is recreated.
+   */
+  sessionVersion: string;
+  name: string;
+  deviceType: 'singleDevice' | 'multiDevice';
+  backedUp: boolean;
+  createdAt: string;
+  lastUsedAt?: string | null;
+}
+
 // OAuth Authorization Code (for MCPHub's authorization server)
 export interface IOAuthAuthorizationCode {
+  suspendedAt?: string;
   code: string; // Authorization code
   expiresAt: Date; // Expiration time
   redirectUri: string; // Redirect URI used in the authorization request
   scope?: string; // Granted scopes
   clientId: string; // Client ID
   approvalId?: string; // Revocable consent grant associated with this authorization
+  resource?: string; // MCP resource URI authorized by this code
   sessionVersion?: string; // Credential version at authorization
   username: string; // User who authorized
   codeChallenge?: string; // PKCE code challenge
@@ -398,6 +467,7 @@ export interface IOAuthToken {
   refreshTokenExpiresAt?: Date; // Refresh token expiration
   scope?: string; // Granted scopes
   clientId: string; // Client ID
+  resource?: string; // MCP resource URI this token is authorized to access
   approvalId?: string; // Preserved through refresh-token rotation
   sessionVersion?: string; // Credential version at issuance
   username: string; // Username
@@ -444,9 +514,11 @@ export interface BearerKey {
   owner?: string; // Required for user-level keys
   accessType: BearerKeyAccessType; // Access scope type
   allowedGroups?: string[]; // Allowed group names or IDs when accessType === 'groups' or 'custom'
-  allowedServers?: string[]; // Allowed server names when accessType === 'servers' or 'custom'
+  allowedServers?: string[]; // Server IDs for personal keys, names for system keys
   excludedGroups?: string[]; // Excluded group names when accessType === 'exclude' (system keys only)
   excludedServers?: string[]; // Excluded server names when accessType === 'exclude' (system keys only)
+  expiresAt?: string | null; // Optional UTC ISO-8601 expiry timestamp (null/undefined means no expiry)
+  lastUsedAt?: string | null; // Optional UTC ISO-8601 timestamp of most recent authorized use
 }
 
 // Represents the settings for MCP servers
@@ -481,6 +553,33 @@ export interface ProxychainsConfig {
 // can extend the same scope in a future change.
 export type ServerVisibility = 'private' | 'group' | 'public';
 
+/**
+ * Per-tool file staging opt-in (#1056). A tool becomes a staging target only
+ * when the server is eligible and `enabled` is true. `inputParams` accept a
+ * ready `mcpfile://` ref (read-only tool input); `outputParams` accept a
+ * reserved ref that the tool writes to. Params are JSON Schema property names
+ * or dot paths for nested objects; they must not overlap.
+ */
+export interface ToolFileStagingConfig {
+  enabled: boolean;
+  inputParams?: string[];
+  outputParams?: string[];
+}
+
+/** Staging adapter a server trusts to enforce a per-principal local root. */
+export type StagingAdapterId = 'ssh';
+
+/**
+ * Server-level staging trust (#1056). `shared` is admin-only and lets a
+ * shared/group/public route use staging; `adapter` is required for any staging
+ * (owner-only included). An owner may declare the adapter on their own private
+ * server; only an admin may enable `shared`.
+ */
+export interface ServerStagingConfig {
+  shared?: boolean;
+  adapter?: StagingAdapterId;
+}
+
 export interface CredentialSlot {
   target: 'env' | 'headers' | 'args' | 'url';
   allowed?: string[];
@@ -496,14 +595,44 @@ export interface StoredCredentialBinding {
 }
 
 // Configuration details for an individual server
+export interface PendingPersonalOAuthContinuation {
+  clientId: string;
+  redirectUri: string;
+  responseType: string;
+  scope?: string;
+  state?: string;
+  resource: string;
+  codeChallenge?: string;
+  codeChallengeMethod?: string;
+  username: string;
+  sessionVersion: string;
+  suspendedAt?: string;
+  approvalId?: string;
+  approvalContext?: {
+    redirectUri: string;
+    resource: string;
+  };
+  browserNonceHash: string;
+  expiresAt: number;
+}
+
+export type ServerValueKeys = Partial<Record<'env' | 'headers', string[]>>;
+
 export interface ServerConfig {
+  /** Set by the hub for stdio configured by a non-admin. */
+  requiresStdioOwnerGrant?: boolean;
   id?: string; // Stable policy identity; runtime routing remains name-based.
   credentialTemplate?: CredentialSlot[]; // Metadata only; every slot requires a personal binding.
-  type?: 'stdio' | 'sse' | 'streamable-http' | 'openapi'; // Type of server
+  staging?: ServerStagingConfig; // Server-level file staging trust (#1056); adapter required, shared is admin-only.
+  type?: 'stdio' | 'sse' | 'streamable-http' | 'openapi' | 'graphql'; // Type of server
   description?: string; // Optional server note/description for management UI
+  tags?: string[];
+  repositoryUrl?: string; // Optional link to the server's source repository (#1495)
+  documentationUrl?: string; // Optional link to the server's documentation (#1495)
   url?: string; // URL for SSE or streamable HTTP servers
   command?: string; // Command to execute for stdio-based servers
   args?: string[]; // Arguments for the command
+  visibleValues?: ServerValueKeys;
   env?: Record<string, string>; // Environment variables
   headers?: Record<string, string>; // HTTP headers for SSE/streamable-http/openapi servers
   passthroughHeaders?: string[]; // Header names to pass through from MCP requests to upstream SSE/streamable-http servers
@@ -520,7 +649,16 @@ export interface ServerConfig {
   protocolNegotiation?: 'auto' | 'legacy'; // Streamable HTTP defaults to auto; other transports remain legacy.
   enableKeepAlive?: boolean; // Enable remote health checks; disconnected remote servers always retry
   keepAliveInterval?: number; // Health check interval in milliseconds (default: 60000ms for SSE servers)
-  tools?: Record<string, { enabled: boolean; description?: string; hiddenParams?: string[] }>; // Tool-specific configurations: enable/disable state, custom description, top-level input parameters hidden from models
+  tools?: Record<
+    string,
+    {
+      enabled: boolean;
+      description?: string;
+      hiddenParams?: string[];
+      fileStaging?: ToolFileStagingConfig;
+      disableResultCompression?: boolean;
+    }
+  >; // Tool-specific configurations: enable/disable state, custom description, top-level input parameters hidden from models, optional file staging (#1056)
   prompts?: Record<string, { enabled: boolean; description?: string }>; // Prompt-specific configurations with enable/disable state and custom descriptions
   resources?: Record<string, { enabled: boolean; description?: string }>; // Resource-specific configurations with enable/disable state and custom descriptions
   options?: Partial<
@@ -545,6 +683,11 @@ export interface ServerConfig {
     allowInsecureTokenEndpoint?: boolean;
     // Static client configuration (traditional OAuth flow)
     clientId?: string; // OAuth client ID
+    // Set by MCPHub itself when `clientId` is its own Client ID Metadata Document
+    // URL (SEP-991), never by an operator configuring a client. That URL is derived
+    // from the installation Base URL, so it must be re-derived - not presented - as
+    // soon as the hub would publish a different one, or none at all.
+    clientIdIsMetadataDocument?: boolean;
     clientSecret?: string; // OAuth client secret
     redirectUri?: string; // Preferred redirect URI for authorization requests and registration
     scopes?: string[]; // Required OAuth scopes
@@ -583,6 +726,7 @@ export interface ServerConfig {
     // Explicit authorization-server metadata replaces SDK discovery for this upstream.
     authorizationServerMetadata?: NonNullable<OAuthDiscoveryState['authorizationServerMetadata']>;
     authorizationRelay?: { allowedRedirectOrigins: string[] };
+    authorizationParams?: Record<string, string>;
     // Authorization endpoint for user authorization (for authorization code flow)
     authorizationEndpoint?: string;
     // Token endpoint for exchanging authorization codes for tokens
@@ -598,6 +742,7 @@ export interface ServerConfig {
       codeVerifier?: string;
       discoveryState?: OAuthDiscoveryState;
       createdAt?: number;
+      clientContinuation?: PendingPersonalOAuthContinuation;
     };
   };
   perSessionClient?: boolean; // Dedicated upstream client per legacy session or explicit modern client state
@@ -613,16 +758,31 @@ export interface ServerConfig {
     schema?: Record<string, any>; // Complete OpenAPI JSON schema
     version?: string; // OpenAPI version (default: '3.1.0')
     security?: OpenAPISecurityConfig; // Security configuration for API calls
-    // Optional credential used ONLY to download the specification document when
-    // the spec endpoint authenticates differently from the API (#1079), e.g.
-    // Basic-protected /v3/api-docs behind a Bearer-protected API. Falls back to
-    // `security` when absent. oauth2/openIdConnect here require a pre-obtained
-    // static token; the dynamic client-credentials flow only exists for
-    // `security`.
+    // Authentication for the specification download. Omission inherits API
+    // authentication. Explicit `none` skips credentials and static headers.
+    // OAuth2/OpenID Connect require a pre-obtained token for the document.
     specSecurity?: OpenAPISecurityConfig;
     passthroughHeaders?: string[]; // Header names to pass through from tool call requests to upstream OpenAPI endpoints
     cookieSession?: boolean; // Capture/replay cookies per legacy session or explicit modern client state
   };
+  // GraphQL specific configuration (#1657). Only predefined query operations
+  // are exposed; mutations and subscriptions are rejected.
+  graphql?: {
+    schema?: string; // Inline GraphQL schema document (SDL)
+    schemaPath?: string; // Schema document path, resolved inside `root`
+    root?: string; // Directory boundary for `schemaPath` and operation paths
+    operations?: GraphQLOperationConfig[]; // Predefined operations exposed as MCP tools
+    security?: OpenAPISecurityConfig; // Security configuration for endpoint calls
+    passthroughHeaders?: string[]; // Header names to pass through from tool call requests to the endpoint
+  };
+}
+
+// One predefined GraphQL operation exposed as a tool (#1657). Exactly one of
+// `document` (inline) or `path` (file inside `graphql.root`) must be set.
+export interface GraphQLOperationConfig {
+  document?: string;
+  path?: string;
+  description?: string; // Tool description override; the operation name stays the tool name
 }
 
 // OpenAPI Security Configuration
@@ -663,6 +823,11 @@ export interface ServerInfo {
   capabilityCache?: CapabilityCacheStatus;
   name: string; // Unique name of the server
   protocolVersion?: string; // Negotiated MCP protocol version for the current connection
+  requestScoped?: boolean; // Upstream connections exist only during authorized requests
+  // Principal whose per-user runtime this is (#1056); set only on personal
+  // runtimes, never persisted, and used to give staged stdio children the
+  // matching per-principal cwd on reconnect.
+  principalUsername?: string;
   version?: string; // Upstream server version reported during MCP initialization
   // Resolved package version for stdio servers launched via npx/uvx (see #1166).
   // Read from the runner's install cache (npm _npx / uv tool environments),
@@ -687,6 +852,7 @@ export interface ServerInfo {
   client?: Client; // Client instance for communication (MCP clients)
   transport?: SSEClientTransport | StdioClientTransport | StreamableHTTPClientTransport; // Transport mechanism used
   openApiClient?: any; // OpenAPI client instance for openapi type servers
+  graphqlClient?: any; // GraphQL client instance for graphql type servers (#1657)
   options?: RequestOptions; // Options for requests
   createTime: number; // Timestamp of when the server was created
   enabled?: boolean; // Flag to indicate if the server is enabled
@@ -695,6 +861,18 @@ export interface ServerInfo {
   config?: ServerConfig; // Reference to the original server configuration for OpenAPI passthrough headers
   // On-demand spawning runtime state
   spawningPromise?: Promise<void>; // Singleton promise: concurrent callers await this instead of double-spawning
+  /**
+   * Bumped on every reconnect. A cold start captures the value it began with
+   * and refuses to publish its client/status once the entry has moved on, so a
+   * superseded spawn cannot resurrect the pre-reconnect runtime (#1056).
+   */
+  runtimeGeneration?: number;
+  /**
+   * The in-flight connect for this entry, if any. `reconnectServer` returns
+   * before the handshake finishes, so a caller that must know whether the
+   * child actually came up awaits this instead of reading `status` once.
+   */
+  connectingPromise?: Promise<void>;
   activeToolCalls?: number; // Calls holding the on-demand runtime awake, including cold starts
   idleTimeoutId?: NodeJS.Timeout; // Timer ID for idle-shutdown (cleared/reset on each tool call)
   lastUsedAt?: number; // Timestamp of last tool call (ms since epoch)
@@ -721,6 +899,8 @@ export interface Tool {
   defaultDescription?: string; // Upstream tool description before any MCPHub override is applied
   hasDescriptionOverride?: boolean; // Whether MCPHub is currently overriding the upstream description
   hiddenParams?: string[]; // Configured top-level input parameters hidden from models (dashboard/API projection)
+  disableResultCompression?: boolean; // Dashboard/API projection
+  fileStaging?: ToolFileStagingConfig; // Configured staging direction for this tool (#1056)
   inputSchema: Record<string, unknown>; // Input schema for the tool
   outputSchema?: Record<string, unknown>; // Optional schema for structured output
   annotations?: Record<string, unknown>; // Standard MCP tool annotations
@@ -764,6 +944,8 @@ export interface Resource {
 
 // Built-in prompt defined via configuration
 export interface BuiltinPrompt {
+  /** null or omitted publishes globally; an empty list publishes nowhere. */
+  groupIds?: string[] | null;
   id: string; // Unique identifier (UUID)
   name: string; // Prompt name used in MCP protocol
   title?: string; // Human-readable title
@@ -775,6 +957,8 @@ export interface BuiltinPrompt {
 
 // Built-in resource defined via configuration
 export interface BuiltinResource {
+  /** null or omitted publishes globally; an empty list publishes nowhere. */
+  groupIds?: string[] | null;
   id: string; // Unique identifier (UUID)
   uri: string; // Resource URI (e.g., 'resource://docs/guide')
   name?: string; // Human-readable name
@@ -825,6 +1009,7 @@ export interface AddGroupRequest {
   name: string; // Name of the group to add
   description?: string; // Optional description of the group
   instructions?: string; // Optional MCP initialize instructions for the group's routes
+  skillsDelivery?: SkillsDeliveryMode; // How Skills are delivered on this group's routes
   servers?: string[] | IGroupServerConfig[]; // Array of server names or server configurations
 }
 
@@ -913,6 +1098,7 @@ export interface TemplateServerConfig extends Omit<ServerConfig, 'owner' | 'oaut
 export interface TemplateGroup {
   name: string;
   description?: string;
+  skillsDelivery?: SkillsDeliveryMode;
   servers: IGroupServerConfig[];
 }
 
@@ -1022,6 +1208,21 @@ export interface OpenApiToolStats {
   declaredSecurity?: OpenAPIDeclaredSecurity;
 }
 
+/**
+ * Pre-save GraphQL import preview (#1657): what the configured schema and
+ * operations would generate, before anything is persisted.
+ */
+export interface GraphQLToolStats {
+  /** Number of tools the configured operations would generate. */
+  toolCount: number;
+  /** Byte length of the JSON array of generated tool definitions. */
+  definitionsBytes: number;
+  /** cl100k token estimate across all generated tool definitions. */
+  estimatedTokens: number;
+  /** Non-fatal findings, such as custom scalars with no JSON Schema representation. */
+  warnings: string[];
+}
+
 /** One-shot updates to currently discovered tools; patterns are not persisted. */
 export interface BatchToggleToolsRequest {
   enabled: boolean;
@@ -1031,4 +1232,53 @@ export interface BatchToggleToolsRequest {
 export interface BatchToggleToolsResponse {
   matchedTools: string[];
   enabled: boolean;
+}
+
+export type AuditActorVia = 'jwt' | 'bearer' | 'forward-auth' | 'sso' | 'skip-auth' | 'password';
+
+export type AuditTargetType =
+  | 'server'
+  | 'group'
+  | 'bearer_key'
+  | 'user'
+  | 'system_config'
+  | 'template';
+
+export type AuditOutcome = 'success' | 'failure';
+
+export interface IAuditEvent {
+  id: string;
+  occurredAt: Date;
+  actorUsername: string;
+  actorVia: AuditActorVia;
+  actorKeyId?: string | null;
+  action: string;
+  targetType: AuditTargetType;
+  targetId: string;
+  outcome: AuditOutcome;
+  changedFields?: string[] | null;
+  detail?: Record<string, string | number | boolean | string[]> | null;
+  ip?: string | null;
+  requestId?: string | null;
+}
+
+export interface IAuditEventFilter {
+  actor?: string;
+  actionPrefix?: string;
+  targetType?: AuditTargetType;
+  targetId?: string;
+  startDate?: Date;
+  endDate?: Date;
+}
+
+export interface IAuditCursor {
+  occurredAt: Date;
+  id: string;
+}
+
+export interface IAuditPage {
+  data: IAuditEvent[];
+  limit: number;
+  hasMore: boolean;
+  nextCursor: string | null;
 }

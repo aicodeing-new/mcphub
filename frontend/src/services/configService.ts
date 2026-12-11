@@ -24,7 +24,9 @@ export interface SystemConfig {
     enabled?: boolean;
     dbUrl?: string;
     basePacingDelayMs?: number;
-    embeddingProvider?: 'openai' | 'azure_openai';
+    embeddingProvider?: 'openai' | 'azure_openai' | 'google_gemini';
+    googleCloudProject?: string;
+    googleCloudLocation?: string;
     embeddingEncodingFormat?: 'auto' | 'base64' | 'float';
     embeddingDimensions?: number;
     embeddingDimensionsApiPassthrough?: boolean;
@@ -43,6 +45,7 @@ export interface SystemConfig {
     maxOutputTokens?: number;
     strategy?: 'auto' | 'json' | 'log' | 'search' | 'diff' | 'text';
   };
+  normalizeToolNames?: boolean; // Opt-in OpenAI-compatible downstream tool names (default: false)
   nameSeparator?: string;
   auth?: {
     allowRegistration?: boolean;
@@ -61,6 +64,7 @@ export interface SystemConfig {
           enabled?: boolean;
           providerId?: string;
           discoveryUrl?: string;
+          logoutRedirectUrl?: string;
           scopes?: string[];
           pkce?: boolean;
           prompt?: string;

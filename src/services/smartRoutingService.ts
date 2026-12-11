@@ -1,4 +1,5 @@
 import { getToolPolicy } from './toolPolicyService.js';
+import type { AuthorizationRouteKind } from './authorization/types.js';
 /**
  * Smart Routing Service
  *
@@ -8,6 +9,7 @@ import { getToolPolicy } from './toolPolicyService.js';
 
 import { projectGroupToolName, assertValidGroupToolNames } from '../utils/groupToolNames.js';
 import { Tool, ServerInfo, IGroupServerConfig } from '../types/index.js';
+import type { StagedToolAnnotator } from '../types/mcpRouting.js';
 import {
   getGroupServerExposedName,
   getServerConfigsInGroup,
@@ -19,13 +21,17 @@ import {
   DEFAULT_TOOL_DEFINITION_FIELDS,
   type ToolDefinitionField,
 } from '../constants/smartRoutingDefaults.js';
-import { getServerDao } from '../dao/index.js';
+import { getGroupDao, getServerDao } from '../dao/index.js';
 import { getMcpRequestGroup } from '../utils/mcpRequestGroup.js';
 import { isAppOnlyTool } from '../utils/mcpApps.js';
 import { canServeToolRequests } from '../utils/serverAvailability.js';
 import { getNameSeparator } from '../config/index.js';
 import { logger } from '../utils/logger.js';
 import { applyHiddenParams, findToolConfig } from '../utils/toolConfig.js';
+import { STAGING_TOOL_DEFINITIONS } from './fileStaging/tools.js';
+import { buildCodeModeMetaTools } from './codeMode/codeModeService.js';
+import { generateToolTypeScriptSignature } from './codeMode/tsSignature.js';
+import { normalizeCodeModeConfig, type ResolvedCodeModeConfig } from './codeMode/types.js';
 
 // Reference to serverInfos from mcpService - will be set via init
 let serverInfosRef: ServerInfo[] = [];
@@ -102,6 +108,31 @@ const getSmartTargetGroup = (group: string | undefined): string | undefined => {
   return group?.startsWith('$smart/') ? group.substring(7) || undefined : undefined;
 };
 
+const getScopedTarget = (
+  group: string | undefined,
+): { targetGroup: string | undefined; allowDirectServer: boolean } => {
+  if (!group || group === '$smart') {
+    return { targetGroup: undefined, allowDirectServer: false };
+  }
+  if (group.startsWith('$smart/')) {
+    return { targetGroup: group.substring(7) || undefined, allowDirectServer: false };
+  }
+  return { targetGroup: group, allowDirectServer: true };
+};
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const groupExists = async (reference: string): Promise<boolean> => {
+  const groupDao = getGroupDao();
+  if (await groupDao.findByName(reference)) {
+    return true;
+  }
+  if (UUID_REGEX.test(reference) && typeof groupDao.findById === 'function') {
+    return Boolean(await groupDao.findById(reference));
+  }
+  return false;
+};
+
 const getGroupServerConfigMap = async (
   targetGroup: string | undefined,
 ): Promise<Map<string, IGroupServerConfig>> => {
@@ -157,10 +188,11 @@ const resolveNameFromGroup = (
 const validateOriginalToolNames = async (
   targetGroup: string | undefined,
   configs: Map<string, IGroupServerConfig>,
+  routeKind?: AuthorizationRouteKind,
 ): Promise<void> => {
   if (![...configs.values()].some((config) => config.preserveToolNames)) return;
   const tools: Array<{ name: string }> = [];
-  for (const server of await getAvailableServers(targetGroup)) {
+  for (const server of await getAvailableServers(targetGroup, false, routeKind)) {
     const enabled = await filterToolsByConfigFn(
       server.name,
       server.tools.filter((tool) => !isAppOnlyTool(tool)),
@@ -173,7 +205,10 @@ const validateOriginalToolNames = async (
   assertValidGroupToolNames(tools);
 };
 
-const projectToolForGroup = (tool: any, serverConfigsByName: Map<string, IGroupServerConfig>) => {
+const projectToolForGroup = <T extends { name: string; serverName?: string }>(
+  tool: T,
+  serverConfigsByName: Map<string, IGroupServerConfig>,
+): T => {
   if (!tool.serverName) {
     return tool;
   }
@@ -221,6 +256,7 @@ export const buildSmartRoutingMetaTools = (
   serversList: string,
   progressiveDisclosure: boolean,
   fullSchemaTopN?: number,
+  codeMode?: ResolvedCodeModeConfig,
 ): any[] => {
   const tools: any[] = [];
 
@@ -373,6 +409,10 @@ Available servers: ${serversList}`,
     );
   }
 
+  if (codeMode?.enabled) {
+    tools.push(...buildCodeModeMetaTools(codeMode, scopeDescription, serversList));
+  }
+
   return tools;
 };
 
@@ -387,16 +427,31 @@ Available servers: ${serversList}`,
  * describe_tool all use this one set, so they cannot disagree about what is
  * available.
  */
-const getAvailableServers = async (targetGroup: string | undefined): Promise<ServerInfo[]> => {
-  const policy = await getToolPolicy(targetGroup);
-  const servers = getServerInfos()
-    .filter(canServeToolRequests)
-    .filter((server) => policy.authorize(server.name, undefined, true).decision === 'allow');
+const getAvailableServers = async (
+  targetGroup: string | undefined,
+  allowDirectServer = false,
+  routeKind?: AuthorizationRouteKind,
+): Promise<ServerInfo[]> => {
+  const policy = await getToolPolicy(targetGroup, undefined, routeKind ? { routeKind } : undefined);
+  const serving = getServerInfos().filter(canServeToolRequests);
+  const servers: ServerInfo[] = [];
+  for (const server of serving) {
+    const decision =
+      typeof policy.authorizeAsync === 'function'
+        ? await policy.authorizeAsync(server.name, undefined, true, 'tool.discover')
+        : policy.authorize(server.name, undefined, true);
+    if (decision.decision === 'allow') {
+      servers.push(server);
+    }
+  }
   if (!targetGroup) {
     return servers;
   }
   const serversInGroup = new Set(await getServersInGroup(targetGroup));
-  return servers.filter((server) => serversInGroup.has(server.name));
+  if (serversInGroup.size > 0 || !allowDirectServer || (await groupExists(targetGroup))) {
+    return servers.filter((server) => serversInGroup.has(server.name));
+  }
+  return servers.filter((server) => server.name === targetGroup);
 };
 
 const computeSmartRoutingScope = async (
@@ -406,11 +461,14 @@ const computeSmartRoutingScope = async (
   const serverDescriptionMode = smartRoutingConfig.serverDescriptionMode ?? 'names';
 
   // Extract target group if pattern is $smart/{group}
+  const routeKind: AuthorizationRouteKind | undefined = isSmartRoutingGroup(group)
+    ? 'mcp_smart'
+    : undefined;
   const targetGroup = getSmartTargetGroup(group);
   const serverConfigsByName = await getGroupServerConfigMap(targetGroup);
-  await validateOriginalToolNames(targetGroup, serverConfigsByName);
+  await validateOriginalToolNames(targetGroup, serverConfigsByName, routeKind);
 
-  const availableServers = await getAvailableServers(targetGroup);
+  const availableServers = await getAvailableServers(targetGroup, false, routeKind);
 
   // Create simple server information with only server names or include descriptions when configured
   const serversList =
@@ -455,6 +513,7 @@ export const getSmartRoutingMetaToolDefinitions = async (
     serversList,
     progressiveDisclosure,
     smartRoutingConfig.fullSchemaTopN,
+    normalizeCodeModeConfig(smartRoutingConfig.codeMode),
   );
 };
 
@@ -479,6 +538,7 @@ export const getSmartRoutingTools = async (
       serversList,
       progressiveDisclosure,
       smartRoutingConfig.fullSchemaTopN,
+      normalizeCodeModeConfig(smartRoutingConfig.codeMode),
     ),
   };
 };
@@ -508,6 +568,7 @@ export const handleSearchToolsRequest = async (
   limit: number,
   sessionId: string,
   requestGroup?: string,
+  annotateTool?: StagedToolAnnotator,
 ): Promise<any> => {
   if (!query || typeof query !== 'string') {
     throw new Error('Query parameter is required and must be a string');
@@ -525,15 +586,19 @@ export const handleSearchToolsRequest = async (
 
   logger.log(`Using similarity threshold: ${thresholdNum} for query: "${query}"`);
 
-  // Determine server filtering based on group ($smart/{group})
-  let group = getMcpRequestGroup({ sessionId, group: requestGroup });
-  const targetGroup = getSmartTargetGroup(group);
+  // Determine server filtering based on route scope ($smart, $smart/{group}, or explicit group/server)
+  const rawGroup = getMcpRequestGroup({ sessionId, group: requestGroup });
+  const routeKind: AuthorizationRouteKind | undefined = isSmartRoutingGroup(rawGroup)
+    ? 'mcp_smart'
+    : undefined;
+  let group = rawGroup;
+  const { targetGroup, allowDirectServer } = getScopedTarget(group);
   if (targetGroup) {
     group = targetGroup;
   }
   const serverConfigsByName = await getGroupServerConfigMap(targetGroup);
-  await validateOriginalToolNames(targetGroup, serverConfigsByName);
-  const availableServers = await getAvailableServers(targetGroup);
+  await validateOriginalToolNames(targetGroup, serverConfigsByName, routeKind);
+  const availableServers = await getAvailableServers(targetGroup, allowDirectServer, routeKind);
   const servers = availableServers.map((server) => server.name);
   if (targetGroup) {
     logger.log(
@@ -543,7 +608,7 @@ export const handleSearchToolsRequest = async (
     );
   }
 
-  const policy = await getToolPolicy(group);
+  const policy = await getToolPolicy(group, undefined, routeKind ? { routeKind } : undefined);
   let allowedToolIds: string[] | undefined;
   if (policy.active) {
     allowedToolIds = [];
@@ -553,9 +618,11 @@ export const handleSearchToolsRequest = async (
         server.tools.filter((tool) => !isAppOnlyTool(tool)),
       );
       const selected = await filterToolsByGroupFn(targetGroup, server.name, configured);
-      allowedToolIds.push(
-        ...policy.filterTools(server.name, selected).map((tool) => `${server.name}:${tool.name}`),
-      );
+      const allowedTools =
+        typeof policy.filterToolsAsync === 'function'
+          ? await policy.filterToolsAsync(server.name, selected)
+          : policy.filterTools(server.name, selected);
+      allowedToolIds.push(...allowedTools.map((tool) => `${server.name}:${tool.name}`));
     }
   }
   const searchResults =
@@ -584,7 +651,7 @@ export const handleSearchToolsRequest = async (
           const tools = await filterToolsByConfigFn(server.name, [actualTool]);
           if (tools.length > 0) {
             // Apply custom description and hidden parameters from configuration
-            const serverConfig = await getServerDao().findById(server.name);
+            const serverConfig = (await getServerDao().findById(server.name)) ?? server.config;
             const toolConfig = findToolConfig(
               serverConfig?.tools,
               server.name,
@@ -621,12 +688,22 @@ export const handleSearchToolsRequest = async (
           serverName: result.serverName,
         };
       } else {
-        return {
-          name: result.toolName,
-          description: result.description || '',
-          inputSchema: cleanInputSchema(result.inputSchema || {}),
-          serverName: result.serverName,
-        };
+        const serverConfig = server && ((await getServerDao().findById(server.name)) ?? server.config);
+        const toolConfig = findToolConfig(
+          serverConfig?.tools,
+          result.serverName,
+          result.toolName,
+          server?.tools.map((tool) => tool.name),
+        );
+        return applyHiddenParams(
+          {
+            name: result.toolName,
+            description: result.description || '',
+            inputSchema: cleanInputSchema(result.inputSchema || {}),
+            serverName: result.serverName,
+          },
+          toolConfig,
+        );
       }
     }),
   );
@@ -658,7 +735,10 @@ export const handleSearchToolsRequest = async (
   );
   const tools = modelVisibleTools
     .filter((_, i) => filterResults[i])
-    .map((tool) => projectToolForGroup(tool, serverConfigsByName))
+    .map((tool) => {
+      const projected = projectToolForGroup(tool, serverConfigsByName);
+      return annotateTool ? annotateTool(projected, tool.serverName) : projected;
+    })
     // Past the first fullSchemaTopN hits, keep only what is needed to pick a tool
     .map((tool, index) =>
       fullSchemaTopN === undefined || index < fullSchemaTopN
@@ -733,24 +813,55 @@ export const handleDescribeToolRequest = async (
   toolName: string,
   sessionId: string,
   requestGroup?: string,
+  annotateTool?: StagedToolAnnotator,
 ): Promise<any> => {
   if (!toolName || typeof toolName !== 'string') {
     throw new Error('toolName parameter is required and must be a string');
   }
 
+  // Hub built-ins are not in the vector index: describe them from their static
+  // definition instead of reporting "not found" (#1056 PR3). The envelope must
+  // match the ordinary path or MCP clients cannot read the answer.
+  const builtin = STAGING_TOOL_DEFINITIONS.find((tool) => tool.name === toolName);
+  if (builtin) {
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({
+            tool: {
+              name: builtin.name,
+              title: builtin.title,
+              description: builtin.description,
+              inputSchema: builtin.inputSchema,
+              server: 'mcphub',
+            },
+            metadata: {
+              message: `Full schema for hub tool '${builtin.name}'. Call it directly by name; it is not reachable through call_tool.`,
+            },
+          }),
+        },
+      ],
+    };
+  }
+
   logger.log(`Handling describe_tool request for: ${toolName}`);
 
-  // Determine group filtering
-  let group = getMcpRequestGroup({ sessionId, group: requestGroup });
-  const targetGroup = getSmartTargetGroup(group);
+  // Determine route scope filtering
+  const rawGroup = getMcpRequestGroup({ sessionId, group: requestGroup });
+  const routeKind: AuthorizationRouteKind | undefined = isSmartRoutingGroup(rawGroup)
+    ? 'mcp_smart'
+    : undefined;
+  let group = rawGroup;
+  const { targetGroup, allowDirectServer } = getScopedTarget(group);
   const serverConfigsByName = await getGroupServerConfigMap(targetGroup);
-  await validateOriginalToolNames(targetGroup, serverConfigsByName);
+  await validateOriginalToolNames(targetGroup, serverConfigsByName, routeKind);
   if (targetGroup) {
     group = targetGroup;
   }
 
   // Find the tool across the available servers, an idle one included: call_tool wakes it
-  for (const serverInfo of await getAvailableServers(targetGroup)) {
+  for (const serverInfo of await getAvailableServers(targetGroup, allowDirectServer, routeKind)) {
     const resolvedToolName = resolveNameFromGroup(toolName, serverInfo.name, serverConfigsByName);
 
     // Check if this server has the tool
@@ -774,7 +885,7 @@ export const handleDescribeToolRequest = async (
     }
 
     // Get custom description and hidden parameters from configuration
-    const serverConfig = await getServerDao().findById(serverInfo.name);
+    const serverConfig = (await getServerDao().findById(serverInfo.name)) ?? serverInfo.config;
     const toolConfig = findToolConfig(
       serverConfig?.tools,
       serverInfo.name,
@@ -783,15 +894,27 @@ export const handleDescribeToolRequest = async (
     );
 
     // Return the full definition, with the same fields as a search_tools hit
-    const { toolDefinitionFields } = await getSmartRoutingConfig();
+    const smartRoutingConfig = await getSmartRoutingConfig();
+    const { toolDefinitionFields } = smartRoutingConfig;
+    const codeModeEnabled = normalizeCodeModeConfig(smartRoutingConfig.codeMode).enabled;
+    const projectedName = projectNameForGroup(tool.name, serverInfo.name, serverConfigsByName);
+    const modelFacingTool = buildModelFacingTool(
+      applyHiddenParams(tool, toolConfig),
+      toolConfig?.description || tool.description,
+      getExposedServerName(serverInfo.name, serverConfigsByName.get(serverInfo.name)),
+      toolDefinitionFields ?? DEFAULT_TOOL_DEFINITION_FIELDS,
+    );
     const toolInfo = {
-      ...buildModelFacingTool(
-        applyHiddenParams(tool, toolConfig),
-        toolConfig?.description || tool.description,
-        getExposedServerName(serverInfo.name, serverConfigsByName.get(serverInfo.name)),
-        toolDefinitionFields ?? DEFAULT_TOOL_DEFINITION_FIELDS,
-      ),
-      name: projectNameForGroup(tool.name, serverInfo.name, serverConfigsByName),
+      ...modelFacingTool,
+      name: projectedName,
+      ...(codeModeEnabled
+        ? {
+            typescriptSignature: generateToolTypeScriptSignature(
+              projectedName,
+              modelFacingTool.inputSchema,
+            ),
+          }
+        : {}),
     };
 
     return {
@@ -799,7 +922,7 @@ export const handleDescribeToolRequest = async (
         {
           type: 'text',
           text: JSON.stringify({
-            tool: toolInfo,
+            tool: annotateTool ? annotateTool(toolInfo, serverInfo.name) : toolInfo,
             metadata: {
               message: `Full schema for tool '${toolName}'. Use call_tool with the toolName and arguments based on the inputSchema.`,
             },

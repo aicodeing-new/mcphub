@@ -1,17 +1,33 @@
-import { Request, Response } from 'express';
+import { Request, RequestHandler, Response } from 'express';
 import { dump as dumpYaml } from 'js-yaml';
 import { OpenAPIV3 } from 'openapi-types';
 import {
   generateOpenAPISpec,
   getAvailableServers,
   getToolStats,
+  getScopedOpenAPIToolsAsync,
+  OpenAPIRouteScope,
   OpenAPIGenerationOptions,
 } from '../services/openApiGeneratorService.js';
-import { getServerByName } from '../services/mcpService.js';
+import { getServerByName, getServersInfo, handleCallToolRequest } from '../services/mcpService.js';
 import { getGroupByIdOrName } from '../services/groupService.js';
-import { getNameSeparator } from '../config/index.js';
+import config, { getNameSeparator } from '../config/index.js';
 import { convertParametersToTypes } from '../utils/parameterConversion.js';
 import { logger } from '../utils/logger.js';
+import { isReservedStagingName } from '../services/fileStaging/tools.js';
+import { isReservedSkillToolName } from '../services/mcpSkillTools.js';
+import { getServerDao, getSystemConfigDao } from '../dao/index.js';
+import { findBearerScopeGroup, validateBearerAuth } from '../services/sseService.js';
+import { UserContextService } from '../services/userContextService.js';
+import { RequestContextService } from '../services/requestContextService.js';
+import { withRequestServers } from '../services/mcpRequestScope.js';
+import { getDataService } from '../services/services.js';
+import { canAccessGroupRoute } from '../utils/groupAccess.js';
+import { normalizeToolNameForServer } from '../utils/mcpRouteNames.js';
+import { getToolPolicy } from '../services/toolPolicyService.js';
+import { mapAuthViaToAuthMethod } from '../services/authorization/subjectResolver.js';
+import type { VerifiedActor } from '../services/authorization/types.js';
+import type { BearerKey, IUser } from '../types/index.js';
 
 /**
  * Controller for OpenAPI generation endpoints
@@ -41,6 +57,36 @@ const sendOpenAPISpec = (req: Request, res: Response, openApiSpec: OpenAPIV3.Doc
   res.json(openApiSpec);
 };
 
+const runWithApiRequestContext = <T>(
+  req: Request,
+  action: () => Promise<T>,
+): Promise<T> => {
+  const bearerKey = (req as Request & { bearerKey?: BearerKey }).bearerKey;
+  const currentUser = (req as Request & { user?: IUser }).user;
+  const authVia = (req as Request & { authVia?: string }).authVia;
+  const verifiedActor = (req as Request & { verifiedActor?: VerifiedActor }).verifiedActor;
+  const authMethod = mapAuthViaToAuthMethod(authVia, bearerKey);
+  const requestWithHeaders = req.headers ? req : ({ ...req, headers: {} } as Request);
+  const contexts = RequestContextService.getInstance();
+  return contexts.runWithRequestContext(requestWithHeaders, () => {
+    if (bearerKey) {
+      contexts.setBearerKeyContext(bearerKey.id, bearerKey.name);
+      contexts.setKeyKindContext(bearerKey.kind ?? 'system');
+    }
+    contexts.setUsernameContext(currentUser?.username);
+    if (authMethod) {
+      contexts.setAuthMethod?.(authMethod);
+    }
+    if (verifiedActor) {
+      contexts.setVerifiedActor?.(verifiedActor);
+    }
+    contexts.setRouteKind?.('openapi_legacy');
+    // REST requests never inherit a route or session from the MCP transport.
+    contexts.setGroupContext('');
+    return action();
+  });
+};
+
 /**
  * Generate and return OpenAPI specification
  * GET /api/openapi.json
@@ -57,7 +103,7 @@ export const getOpenAPISpec = async (req: Request, res: Response): Promise<void>
       serverFilter: req.query.servers ? (req.query.servers as string).split(',') : undefined,
     };
 
-    const openApiSpec = await generateOpenAPISpec(options);
+    const openApiSpec = await runWithApiRequestContext(req, () => generateOpenAPISpec(options));
 
     sendOpenAPISpec(req, res, openApiSpec);
   } catch (error) {
@@ -121,10 +167,42 @@ export const executeToolViaOpenAPI = async (req: Request, res: Response): Promis
   try {
     // Decode URL-encoded parameters to handle slashes in server/tool names
     const serverName = decodeURIComponent(req.params.serverName);
-    let toolName = decodeURIComponent(req.params.toolName);
+    const rawToolName = decodeURIComponent(req.params.toolName);
+    let toolName = rawToolName;
+    const routeScopeName = req.params.name ? decodeURIComponent(req.params.name) : undefined;
+    const currentUser = (req as Request & { user?: IUser }).user;
 
-    // Import handleCallToolRequest function
-    const { handleCallToolRequest } = await import('../services/mcpService.js');
+    let policyGroupId: string | undefined;
+    if (routeScopeName) {
+      const group = await findBearerScopeGroup(routeScopeName);
+      if (group) {
+        const routing = (await getSystemConfigDao().get())?.routing;
+        if (
+          !canAccessGroupRoute(group, currentUser) ||
+          (group.id !== routeScopeName && routing?.enableGroupNameRoute === false)
+        ) {
+          res.status(403).json({ error: 'Group access denied' });
+          return;
+        }
+        const member = (group.servers || []).find(
+          (entry) => (typeof entry === 'string' ? entry : entry.name) === serverName,
+        );
+        if (!member) {
+          res.status(404).json({ error: 'Tool not found' });
+          return;
+        }
+        const allowedTools = typeof member === 'object' ? member.tools : undefined;
+        const cleanRequestedTool = normalizeToolNameForServer(serverName, rawToolName);
+        if (Array.isArray(allowedTools) && !allowedTools.includes(cleanRequestedTool)) {
+          res.status(404).json({ error: 'Tool not found' });
+          return;
+        }
+        policyGroupId = group.id;
+      } else if (routeScopeName !== serverName) {
+        res.status(404).json({ error: 'Tool not found' });
+        return;
+      }
+    }
 
     // Get the server info to access the tool's input schema
     const serverInfo = getServerByName(serverName);
@@ -142,6 +220,18 @@ export const executeToolViaOpenAPI = async (req: Request, res: Response): Promis
           inputSchema = tool.inputSchema as Record<string, any>;
         }
       }
+    }
+
+    // Hub built-ins are MCP-only; the OpenAPI surface is a dashboard
+    // integration and must not mint staging or skill capabilities.
+    if (
+      isReservedStagingName(rawToolName) ||
+      isReservedStagingName(toolName) ||
+      isReservedSkillToolName(rawToolName) ||
+      isReservedSkillToolName(toolName)
+    ) {
+      res.status(400).json({ success: false, message: 'Unknown tool' });
+      return;
     }
 
     // Prepare arguments from query params (GET) or body (POST)
@@ -162,7 +252,11 @@ export const executeToolViaOpenAPI = async (req: Request, res: Response): Promis
       headers: req.headers, // Pass all request headers for potential passthrough
     };
 
-    const result = await handleCallToolRequest(mockRequest, extra);
+    const result = await runWithApiRequestContext(req, () =>
+      policyGroupId !== undefined
+        ? handleCallToolRequest(mockRequest, extra, policyGroupId)
+        : handleCallToolRequest(mockRequest, extra),
+    );
 
     // Return the result in OpenAPI format (matching MCP tool response structure)
     res.json(result);
@@ -203,7 +297,7 @@ export const getServerOpenAPISpec = async (req: Request, res: Response): Promise
       serverFilter: [name], // Filter to only this server
     };
 
-    const openApiSpec = await generateOpenAPISpec(options);
+    const openApiSpec = await runWithApiRequestContext(req, () => generateOpenAPISpec(options));
 
     sendOpenAPISpec(req, res, openApiSpec);
   } catch (error) {
@@ -240,7 +334,7 @@ export const getGroupOpenAPISpec = async (req: Request, res: Response): Promise<
       groupFilter: name, // Use existing group filter functionality
     };
 
-    const openApiSpec = await generateOpenAPISpec(options);
+    const openApiSpec = await runWithApiRequestContext(req, () => generateOpenAPISpec(options));
 
     sendOpenAPISpec(req, res, openApiSpec);
   } catch (error) {
@@ -251,3 +345,146 @@ export const getGroupOpenAPISpec = async (req: Request, res: Response): Promise<
     });
   }
 };
+
+const withOpenAPIRoute =
+  (
+    handler: (req: Request, res: Response, scope: OpenAPIRouteScope) => Promise<void>,
+  ): RequestHandler =>
+  async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'private, no-store');
+      const routeName = req.params.group;
+      const group = routeName ? await findBearerScopeGroup(routeName) : null;
+      const auth = await validateBearerAuth(req, group, {
+        allowServerScopedGlobalRoute: true,
+      });
+      if (!auth.valid) {
+        if (auth.reason === 'unavailable') res.setHeader('Retry-After', '30');
+        const status =
+          auth.reason === 'unavailable' ? 503 : auth.reason === 'forbidden' ? 403 : 401;
+        res.status(status).json({ error: 'OpenAPI authentication failed' });
+        return;
+      }
+
+      const routing = (await getSystemConfigDao().get())?.routing;
+      if (!routeName && routing?.enableGlobalRoute === false) {
+        res.status(403).json({ error: 'Global routes are disabled' });
+        return;
+      }
+      if (
+        group &&
+        (!canAccessGroupRoute(group, auth.user) ||
+          (group.id !== routeName && routing?.enableGroupNameRoute === false))
+      ) {
+        res.status(403).json({ error: 'Group access denied' });
+        return;
+      }
+
+      const members =
+        group &&
+        new Set(group.servers.map((entry) => (typeof entry === 'string' ? entry : entry.name)));
+      const excluded = new Set(auth.excludedServerNames);
+      // A 'servers'-scoped key on the global route only sees the servers it names.
+      const allowed = auth.allowedServerNames?.length ? new Set(auth.allowedServerNames) : null;
+      const visible = getDataService().filterData(await getServerDao().findAll(), auth.user);
+      const serverNames = new Set<string>(
+        visible
+          .filter(
+            (server) =>
+              server.enabled !== false &&
+              !excluded.has(server.name) &&
+              (!allowed || allowed.has(server.name)) &&
+              (members ? members.has(server.name) : !routeName || server.name === routeName),
+          )
+          .map((server) => server.name),
+      );
+      if (routeName && !group && !serverNames.has(routeName)) {
+        res.status(404).json({ error: 'Server not found' });
+        return;
+      }
+
+      const contexts = RequestContextService.getInstance();
+      await UserContextService.getInstance().runWithContext(
+        () =>
+          contexts.runWithRequestContext(req, async () => {
+            contexts.setBearerKeyContext(auth.keyId, auth.keyName);
+            contexts.setKeyKindContext(auth.kind);
+            contexts.setBearerKeyExclusions(auth.excludedServerNames);
+            contexts.setHostedAuthContext(auth.hostedAuth);
+            contexts.setUsernameContext(auth.user?.username);
+            contexts.setAuthMethod?.(auth.authMethod);
+            contexts.setVerifiedActor?.(auth.verifiedActor);
+            contexts.setRouteKind?.('openapi_scoped');
+            // REST requests never inherit a route or session from the MCP transport.
+            contexts.setGroupContext('');
+            const context = contexts.getRequestContext()!;
+            context.stateless = true;
+            context.sessionId = undefined;
+            const policy = await getToolPolicy(undefined, group?.id, {
+              routeKind: 'openapi_scoped',
+            });
+            await handler(req, res, { serverNames, group, routeName, policy });
+          }),
+        auth.user ?? null,
+      );
+    } catch (error) {
+      next(error);
+    }
+  };
+
+export const getScopedOpenAPISpec = withOpenAPIRoute(async (req, res, scope) => {
+  const routeLabel = scope.group?.name ?? scope.routeName;
+  const options: OpenAPIGenerationOptions = {
+    scope,
+    title:
+      typeof req.query.title === 'string'
+        ? req.query.title
+        : routeLabel
+          ? `${routeLabel} MCP API`
+          : undefined,
+    description: typeof req.query.description === 'string' ? req.query.description : undefined,
+    version: typeof req.query.version === 'string' ? req.query.version : undefined,
+    serverUrl: typeof req.query.serverUrl === 'string' ? req.query.serverUrl : undefined,
+    serverFilter: typeof req.query.servers === 'string' ? req.query.servers.split(',') : undefined,
+  };
+  if (!scope.routeName && typeof req.query.group === 'string') {
+    options.groupFilter = req.query.group;
+  }
+  sendOpenAPISpec(req, res, await generateOpenAPISpec(options));
+});
+
+export const executeScopedOpenAPITool = withOpenAPIRoute(async (req, res, scope) => {
+  // Express also dispatches HEAD to GET handlers unless a HEAD route matches first.
+  if (req.method === 'HEAD') {
+    res.setHeader('Allow', 'GET, POST');
+    res.sendStatus(405);
+    return;
+  }
+  if (config.readonly && req.method === 'POST') {
+    res.status(403).json({ error: 'POST is disabled in read-only mode' });
+    return;
+  }
+  const { serverName, toolName } = req.params;
+  const runtime = scope.serverNames.has(serverName) ? getServerByName(serverName) : undefined;
+  const [server] = runtime
+    ? await getServersInfo(undefined, undefined, undefined, new Set([serverName]))
+    : [];
+  const tools = server ? await getScopedOpenAPIToolsAsync(scope, serverName, server.tools) : [];
+  const tool = tools.find(
+    (entry) => normalizeToolNameForServer(serverName, entry.name) === toolName,
+  );
+  if (!runtime || !tool) {
+    res.status(404).json({ error: 'Tool not found' });
+    return;
+  }
+
+  const args = req.method === 'GET' ? req.query : req.body || {};
+  const result = await withRequestServers([runtime], () =>
+    handleCallToolRequest(
+      { params: { name: tool.name, arguments: convertParametersToTypes(args, tool.inputSchema) } },
+      { server: serverName, headers: req.headers },
+      scope.group?.id,
+    ),
+  );
+  res.json(result);
+});

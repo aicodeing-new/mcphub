@@ -10,6 +10,7 @@ export * from './OAuthClientDao.js';
 export * from './OAuthTokenDao.js';
 export * from './BearerKeyDao.js';
 export * from './ActivityDao.js';
+export * from './AuditDao.js';
 export * from './BuiltinPromptDao.js';
 export * from './BuiltinResourceDao.js';
 
@@ -30,3 +31,4 @@ export * from './DaoFactory.js';
 export * from './DatabaseDaoFactory.js';
 
 export * from './OAuthApprovalDao.js';
+export * from './PasskeyDao.js';

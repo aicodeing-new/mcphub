@@ -1,4 +1,5 @@
 import { OAuthApprovalDao, OAuthApprovalDaoImpl } from './OAuthApprovalDao.js';
+import { PasskeyDao, PasskeyDaoImpl } from './PasskeyDao.js';
 import { CapabilitySnapshotDao, CapabilitySnapshotDaoImpl } from './CapabilitySnapshotDao.js';
 import { CredentialBindingDao, CredentialBindingDaoImpl } from './CredentialBindingDao.js';
 import { UserDao, UserDaoImpl } from './UserDao.js';
@@ -10,6 +11,7 @@ import { OAuthClientDao, OAuthClientDaoImpl } from './OAuthClientDao.js';
 import { OAuthTokenDao, OAuthTokenDaoImpl } from './OAuthTokenDao.js';
 import { BearerKeyDao, BearerKeyDaoImpl } from './BearerKeyDao.js';
 import { ActivityDao } from './ActivityDao.js';
+import { AuditDao } from './AuditDao.js';
 import { BuiltinPromptDao, BuiltinPromptDaoImpl } from './BuiltinPromptDao.js';
 import { BuiltinResourceDao, BuiltinResourceDaoImpl } from './BuiltinResourceDao.js';
 import { logger } from '../utils/logger.js';
@@ -19,6 +21,7 @@ import { logger } from '../utils/logger.js';
  */
 export interface DaoFactory {
   getOAuthApprovalDao(): OAuthApprovalDao;
+  getPasskeyDao(): PasskeyDao;
   getCapabilitySnapshotDao(): CapabilitySnapshotDao;
   getCredentialBindingDao(): CredentialBindingDao;
   getUserDao(): UserDao;
@@ -32,6 +35,7 @@ export interface DaoFactory {
   getBuiltinPromptDao(): BuiltinPromptDao;
   getBuiltinResourceDao(): BuiltinResourceDao;
   getActivityDao?(): ActivityDao; // Optional - only available in database mode
+  getAuditDao?(): AuditDao; // Optional - only available in database mode
 }
 
 /**
@@ -67,6 +71,10 @@ export class JsonFileDaoFactory implements DaoFactory {
 
   getOAuthApprovalDao(): OAuthApprovalDao {
     return new OAuthApprovalDaoImpl();
+  }
+
+  getPasskeyDao(): PasskeyDao {
+    return new PasskeyDaoImpl();
   }
 
   getCapabilitySnapshotDao(): CapabilitySnapshotDao {
@@ -256,6 +264,17 @@ export function isActivityLoggingEnabled(): boolean {
   return typeof getDaoFactory().getActivityDao === 'function';
 }
 
+export function getAuditDao(): AuditDao | undefined {
+  return getDaoFactory().getAuditDao?.();
+}
+
+/**
+ * Check if configuration audit logging is available (database mode only)
+ */
+export function isAuditLoggingEnabled(): boolean {
+  return typeof getDaoFactory().getAuditDao === 'function';
+}
+
 export function getCapabilitySnapshotDao(): CapabilitySnapshotDao {
   return getDaoFactory().getCapabilitySnapshotDao();
 }
@@ -266,4 +285,8 @@ export function getCredentialBindingDao(): CredentialBindingDao {
 
 export function getOAuthApprovalDao(): OAuthApprovalDao {
   return getDaoFactory().getOAuthApprovalDao();
+}
+
+export function getPasskeyDao(): PasskeyDao {
+  return getDaoFactory().getPasskeyDao();
 }

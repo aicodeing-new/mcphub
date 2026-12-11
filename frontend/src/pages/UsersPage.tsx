@@ -6,6 +6,7 @@ import { useUserData } from '@/hooks/useUserData';
 import { useAuth } from '@/contexts/AuthContext';
 import AddUserForm from '@/components/AddUserForm';
 import EditUserForm from '@/components/EditUserForm';
+import { useRoleLabels } from '@/roles/useRoleLabels';
 import {
   KeyRound,
   Edit3,
@@ -29,12 +30,15 @@ const UsersPage: React.FC = () => {
     error: userError,
     setError: setUserError,
     deleteUser,
+    updateUser,
     triggerRefresh,
   } = useUserData();
 
+  const [statusChangePending, setStatusChangePending] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
   const [userToDelete, setUserToDelete] = useState<string | null>(null);
+  const roleLabels = useRoleLabels(users);
 
   if (!currentUser?.isAdmin) {
     return (
@@ -87,7 +91,7 @@ const UsersPage: React.FC = () => {
         </div>
       )}
 
-      {usersLoading ? (
+      {usersLoading || (users.length > 0 && roleLabels.status === 'loading') ? (
         <div className="hub-card p-10 text-center" style={{ color: 'var(--hub-ink-3)' }}>
           {t('app.loading')}
         </div>
@@ -119,23 +123,26 @@ const UsersPage: React.FC = () => {
           </div>
         </div>
       ) : (
-        <div className="hub-card overflow-hidden">
+        <div className="hub-card overflow-x-auto">
+          <div className="min-w-[680px]">
           <div
             className="hub-row head hub-mono"
-            style={{ gridTemplateColumns: '1.6fr 1.2fr 100px 100px' }}
+            style={{ gridTemplateColumns: 'minmax(140px, 1.4fr) minmax(160px, 1.3fr) 125px 90px 175px' }}
           >
             <div>{t('users.username')}</div>
             <div>{t('users.email')}</div>
             <div>{t('users.role')}</div>
+            <div>{t('users.status')}</div>
             <div className="text-right">{t('users.actions')}</div>
           </div>
           {users.map((user) => {
             const isCurrentUser = currentUser?.username === user.username;
+            const role = roleLabels.status === 'ready' ? roleLabels.roles[user.username] : undefined;
             return (
               <div
                 key={user.username}
                 className="hub-row hover"
-                style={{ gridTemplateColumns: '1.6fr 1.2fr 100px 100px' }}
+                style={{ gridTemplateColumns: 'minmax(140px, 1.4fr) minmax(160px, 1.3fr) 125px 90px 175px' }}
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div
@@ -176,13 +183,53 @@ const UsersPage: React.FC = () => {
                     {user.email || '—'}
                   </span>
                 </div>
-                <div>
-                  <StatusDot
-                    kind={user.isAdmin ? 'ok' : 'muted'}
-                    label={user.isAdmin ? t('users.admin') : t('users.user')}
-                  />
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {role ? (
+                    <>
+                      <StatusDot
+                        kind={role.isAdministrator ? 'ok' : 'muted'}
+                        label={role.labelKey ? t(role.labelKey) : role.name}
+                      />
+                      {!role.isAdministrator && user.allowStdioInstall && (
+                        <span
+                          className="hub-tag"
+                          style={{ fontSize: 10 }}
+                          title={t('users.allowStdioInstall')}
+                        >
+                          {t('users.stdioBadge')}
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <span style={{ fontSize: 13, color: 'var(--hub-ink-3)' }}>—</span>
+                  )}
                 </div>
+                <StatusDot
+                  kind={user.disabled ? 'muted' : 'ok'}
+                  label={t(user.disabled ? 'users.suspended' : 'users.active')}
+                />
                 <div className="flex justify-end gap-1">
+                  {!isCurrentUser && (
+                    <button
+                      className="hub-btn sm"
+                      disabled={statusChangePending}
+                      onClick={async () => {
+                        setStatusChangePending(true);
+                        setUserError(null);
+                        try {
+                          const result = await updateUser(user.username, {
+                            disabled: !user.disabled,
+                          });
+                          if (!result?.success)
+                            setUserError(result?.message || t('users.statusError'));
+                        } finally {
+                          setStatusChangePending(false);
+                        }
+                      }}
+                    >
+                      {t(user.disabled ? 'users.reactivate' : 'users.suspend')}
+                    </button>
+                  )}
                   <Link
                     to={`/credentials?user=${encodeURIComponent(user.username)}`}
                     className="hub-icon-btn sm"
@@ -212,6 +259,7 @@ const UsersPage: React.FC = () => {
               </div>
             );
           })}
+          </div>
         </div>
       )}
 

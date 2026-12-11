@@ -1,4 +1,5 @@
 import { OAuthApproval } from './OAuthApproval.js';
+import { Passkey } from './Passkey.js';
 import { CapabilitySnapshot } from './CapabilitySnapshot.js';
 import { OAuthState } from './OAuthState.js';
 import { CredentialBindingImport } from './CredentialBindingImport.js';
@@ -12,13 +13,18 @@ import UserConfig from './UserConfig.js';
 import OAuthClient from './OAuthClient.js';
 import OAuthToken from './OAuthToken.js';
 import BearerKey from './BearerKey.js';
+import BearerKeyUsage from './BearerKeyUsage.js';
 import Activity from './Activity.js';
+import AuditEvent from './AuditEvent.js';
 import BuiltinPrompt from './BuiltinPrompt.js';
 import BuiltinResource from './BuiltinResource.js';
+import { FileStagingRefEntity } from './FileStagingRef.js';
+import { FileStagingTokenEntity } from './FileStagingToken.js';
 
 // Export all entities
 export default [
   OAuthApproval,
+  Passkey,
   OAuthState,
   CapabilitySnapshot,
   CredentialBinding,
@@ -32,14 +38,19 @@ export default [
   OAuthClient,
   OAuthToken,
   BearerKey,
+  BearerKeyUsage,
   Activity,
+  AuditEvent,
   BuiltinPrompt,
   BuiltinResource,
+  FileStagingRefEntity,
+  FileStagingTokenEntity,
 ];
 
 // Export individual entities for direct use
 export {
   OAuthApproval,
+  Passkey,
   OAuthState,
   CapabilitySnapshot,
   CredentialBinding,
@@ -53,7 +64,11 @@ export {
   OAuthClient,
   OAuthToken,
   BearerKey,
+  BearerKeyUsage,
   Activity,
+  AuditEvent,
   BuiltinPrompt,
   BuiltinResource,
+  FileStagingRefEntity,
+  FileStagingTokenEntity,
 };

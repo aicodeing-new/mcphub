@@ -13,10 +13,12 @@ import { createTransportFromConfig } from '../../src/services/mcpService.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { auth, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { OpenAPIClient } from '../../src/clients/openapi.js';
 import { LegacyMcpClient } from '../../src/clients/legacyMcpClient.js';
 import { MCPHubOAuthProvider } from '../../src/services/mcpOAuthProvider.js';
+import { startPersonalOAuthFlow } from '../../src/services/personalOAuthFlowService.js';
 import { createOAuthFetch } from '../../src/services/oauthClientRegistration.js';
 import {
   PersonalOAuthContext,
@@ -30,7 +32,13 @@ import { logger } from '../../src/utils/logger.js';
 import { normalizeServerConfigForPersistence } from '../../src/utils/serverConfigPersistence.js';
 import type { ServerConfigWithName } from '../../src/types/index.js';
 
-jest.mock('../../src/dao/index.js', () => ({ getServerDao: jest.fn() }));
+jest.mock('../../src/dao/index.js', () => ({
+  getServerDao: jest.fn(),
+  getUserDao: () => ({
+    findByUsername: async (username: string) => ({ username, isAdmin: username === 'admin' }),
+  }),
+  getSystemConfigDao: () => ({ get: async () => ({}) }),
+}));
 jest.mock('../../src/dao/DaoFactory.js', () => ({
   getCredentialBindingDao: () =>
     new (jest.requireActual('../../src/dao/CredentialBindingDao.js').CredentialBindingDaoImpl)(),
@@ -39,13 +47,14 @@ jest.mock('../../src/dao/DaoFactory.js', () => ({
     findAll: async () => [mockDefinition],
   }),
   getUserDao: () => ({
-    findByUsername: async (username: string) => ({ username, isAdmin: false }),
+    findByUsername: async (username: string) => ({ username, isAdmin: username === 'admin' }),
   }),
 }));
 jest.mock('../../src/services/mcpService.js', () => ({
   getServerByName: jest.fn(),
   createTransportFromConfig: jest.fn(),
 }));
+jest.mock('openid-client', () => ({}));
 jest.mock('../../src/services/oauthClientRegistration.js', () => ({
   getRegisteredClient: jest.fn(),
   removeRegisteredClient: jest.fn(),
@@ -112,7 +121,12 @@ beforeEach(() => {
   delete mockDefinition.oauth!.redirectUri;
   delete mockDefinition.owner;
   delete mockDefinition.oauth!.authorizationServerMetadata;
+  delete mockDefinition.oauth!.authorizationEndpoint;
+  delete mockDefinition.oauth!.tokenEndpoint;
+  delete mockDefinition.oauth!.authorizationParams;
   delete mockDefinition.oauth!.clientSecret;
+  mockDefinition.oauth!.clientId = 'client';
+  mockDefinition.oauth!.scopes = ['mcp'];
   jest.mocked(getServerDao).mockReturnValue({ findById: async () => mockDefinition } as any);
   jest.spyOn(logger, 'log').mockImplementation(() => undefined);
   jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
@@ -131,6 +145,216 @@ const provider = async (username: string) => {
   const context = await PersonalOAuthContext.load('gitlab', username, mockDefinition);
   return { context, provider: new MCPHubOAuthProvider('gitlab', context.config) };
 };
+
+test('explicit authorization works independently of initialize and isolates the pending flows', async () => {
+  jest.mocked(createTransportFromConfig).mockImplementation(
+    async (name, config) =>
+      new StreamableHTTPClientTransport(new URL(config.url!), {
+        authProvider: new MCPHubOAuthProvider(name, config),
+        fetch: async (input, init) => {
+          if (String(input) !== config.url) return fetchFn(input, init);
+          const message = JSON.parse(String(init?.body));
+          if (message.method === 'notifications/initialized')
+            return new Response(null, { status: 202 });
+          expect(message.method).toBe('initialize');
+          return Response.json({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: {
+              protocolVersion: '2025-03-26',
+              capabilities: {},
+              serverInfo: { name: 'public-init', version: '1' },
+            },
+          });
+        },
+      }),
+  );
+  const [alice, bob] = await Promise.all(
+    ['alice', 'bob'].map((user) => startPersonalOAuthFlow(mockDefinition, user)),
+  );
+  for (const flow of [alice, bob]) {
+    const url = new URL(flow.authorizationUrl!);
+    const pending = flow.context.config.oauth.pendingAuthorization!;
+    expect(url.origin).toBe(issuer);
+    expect(url.searchParams.get('resource')).toBe(mockDefinition.url);
+    expect(url.searchParams.get('state')).toBe(pending.state);
+    expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(url.searchParams.get('code_challenge')).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(pending.codeVerifier).toBeDefined();
+    expect((await findPersonalOAuthFlow(pending.state!))?.username).toBe(flow.context.username);
+  }
+  expect(alice.authorizationUrl).not.toBe(bob.authorizationUrl);
+  expect(alice.context.config.oauth.pendingAuthorization?.codeVerifier).not.toBe(
+    bob.context.config.oauth.pendingAuthorization?.codeVerifier,
+  );
+  expect(tokenRequests).toHaveLength(0);
+});
+
+test('explicit authorization falls back to an initialize challenge advertising a custom metadata URL', async () => {
+  const challengeMetadata = 'https://gitlab.example/oauth/resource-metadata';
+  jest.mocked(createOAuthFetch).mockResolvedValue(async () => new Response(null, { status: 404 }));
+  jest.mocked(createTransportFromConfig).mockImplementation(
+    async (name, config, _, authorizationProvider) =>
+      new StreamableHTTPClientTransport(new URL(config.url!), {
+        authProvider: authorizationProvider ?? new MCPHubOAuthProvider(name, config),
+        fetch: async (input, init) => {
+          if (String(input) === config.url) {
+            expect(JSON.parse(String(init?.body)).method).toBe('initialize');
+            return new Response(null, {
+              status: 401,
+              headers: {
+                'www-authenticate': `Bearer resource_metadata="${challengeMetadata}", scope="mcp"`,
+              },
+            });
+          }
+          if (String(input) === challengeMetadata)
+            return Response.json({ resource: config.url, authorization_servers: [issuer] });
+          return fetchFn(input, init);
+        },
+      }),
+  );
+
+  const flow = await startPersonalOAuthFlow(mockDefinition, 'alice');
+  expect(new URL(flow.authorizationUrl!).origin).toBe(issuer);
+  expect(flow.context.config.oauth.pendingAuthorization?.discoveryState?.resourceMetadataUrl).toBe(
+    challengeMetadata,
+  );
+});
+
+test.each([
+  ['omits scope when metadata is silent', undefined, undefined, null],
+  ['keeps the challenge scope', 'mcp', undefined, 'mcp'],
+  [
+    'keeps advertised offline access',
+    undefined,
+    ['openid', 'offline_access'],
+    'openid offline_access',
+  ],
+])(
+  'explicit authorization %s in registration and redirect',
+  async (_name, challenge, advertised, expected) => {
+    delete mockDefinition.oauth!.clientId;
+    delete mockDefinition.oauth!.scopes;
+    let registration: { scope?: string } | undefined;
+    jest
+      .mocked(createOAuthFetch)
+      .mockResolvedValue(async () => new Response(null, { status: 404 }));
+    jest.mocked(createTransportFromConfig).mockImplementation(
+      async (name, config, _, authorizationProvider) =>
+        new StreamableHTTPClientTransport(new URL(config.url!), {
+          authProvider: authorizationProvider ?? new MCPHubOAuthProvider(name, config),
+          fetch: async (input, init) => {
+            const url = String(input);
+            if (url === config.url)
+              return new Response(null, {
+                status: 401,
+                headers: {
+                  'www-authenticate': challenge ? `Bearer scope="${challenge}"` : 'Bearer',
+                },
+              });
+            if (url === `${discoveredIssuer}/register`) {
+              registration = JSON.parse(String(init?.body));
+              return Response.json({ ...registration, client_id: 'registered' }, { status: 201 });
+            }
+            if (url.includes('.well-known') && !url.includes('oauth-protected-resource'))
+              return Response.json({
+                ...(await (await fetchFn(input, init)).json()),
+                registration_endpoint: `${discoveredIssuer}/register`,
+                scopes_supported: advertised,
+              });
+            return fetchFn(input, init);
+          },
+        }),
+    );
+
+    const flow = await startPersonalOAuthFlow(mockDefinition, 'alice');
+    expect(new URL(flow.authorizationUrl!).searchParams.get('scope')).toBe(expected);
+    expect(registration).toBeDefined();
+    expect(registration!.scope ?? null).toBe(expected);
+  },
+);
+
+test('the endpoint pair can start a replacement while failed discovery preserves the grant and state', async () => {
+  issuer = 'https://login.example.com';
+  Object.assign(mockDefinition.oauth!, {
+    authorizationEndpoint: `${issuer}/authorize`,
+    tokenEndpoint: `${issuer}/token`,
+    authorizationParams: { access_type: 'offline', prompt: 'consent' },
+  });
+  const alice = await provider('alice');
+  await alice.provider.saveTokens({
+    access_token: 'existing-access',
+    refresh_token: 'existing-refresh',
+    token_type: 'Bearer',
+  });
+  const flow = await startPersonalOAuthFlow(mockDefinition, 'alice');
+  const authorizationUrl = new URL(flow.authorizationUrl!);
+  const state = authorizationUrl.searchParams.get('state')!;
+  expect(authorizationUrl.origin).toBe(issuer);
+  expect(authorizationUrl.searchParams.get('access_type')).toBe('offline');
+  expect(authorizationUrl.searchParams.get('prompt')).toBe('consent');
+  expect(requestedUrls).not.toContain(`${issuer}/.well-known/oauth-authorization-server`);
+  expect(tokenRequests).toHaveLength(0);
+
+  jest
+    .mocked(createOAuthFetch)
+    .mockResolvedValue(async () => Response.json({ resource: 'https://unrelated.example/mcp' }));
+  await expect(startPersonalOAuthFlow(mockDefinition, 'alice')).rejects.toThrow(
+    'does not match expected',
+  );
+  const restarted = await provider('alice');
+  expect(restarted.context.config.oauth).toMatchObject({
+    accessToken: 'existing-access',
+    refreshToken: 'existing-refresh',
+    pendingAuthorization: { state, authorizationUrl: authorizationUrl.href },
+  });
+});
+
+test('a failed replacement callback preserves the active grant and consumes the state', async () => {
+  issuer = 'https://login.example.com';
+  mockDefinition.oauth!.authorizationEndpoint = `${issuer}/authorize`;
+  mockDefinition.oauth!.tokenEndpoint = `${issuer}/token`;
+  const alice = await provider('alice');
+  await alice.provider.saveTokens({
+    access_token: 'existing-access',
+    refresh_token: 'existing-refresh',
+    token_type: 'Bearer',
+  });
+  jest.mocked(createTransportFromConfig).mockImplementation(
+    async (name, config) =>
+      new StreamableHTTPClientTransport(new URL(config.url!), {
+        authProvider: new MCPHubOAuthProvider(name, config),
+        fetch: async (input, init) => {
+          if (String(input) !== `${issuer}/token`) return fetchFn(input, init);
+          return Response.json({ error: 'invalid_grant' }, { status: 400 });
+        },
+      }),
+  );
+  const started = await startPersonalOAuthFlow(mockDefinition, 'alice');
+  const state = new URL(started.authorizationUrl!).searchParams.get('state')!;
+  await expect(completePersonalOAuth(state, 'rejected-code')).rejects.toThrow('Unable to complete');
+  const restarted = await provider('alice');
+  expect(restarted.context.config.oauth).toMatchObject({
+    accessToken: 'existing-access',
+    refreshToken: 'existing-refresh',
+  });
+  expect(restarted.context.config.oauth.pendingAuthorization).toBeUndefined();
+  await expect(completePersonalOAuth(state, 'rejected-code')).resolves.toBe(false);
+});
+
+test('changing authorization parameters applies to the next flow without replacing a personal grant', async () => {
+  const alice = await provider('alice');
+  await alice.provider.saveTokens({ access_token: 'existing-access', token_type: 'Bearer' });
+  mockDefinition.oauth!.authorizationParams = { access_type: 'offline' };
+  const started = await startPersonalOAuthFlow(mockDefinition, 'alice');
+  expect(new URL(started.authorizationUrl!).searchParams.get('access_type')).toBe('offline');
+  expect(started.context.config.oauth.accessToken).toBe('existing-access');
+  mockDefinition.oauth!.authorizationParams = { prompt: 'select_account' };
+  const next = await startPersonalOAuthFlow(mockDefinition, 'alice');
+  expect(new URL(next.authorizationUrl!).searchParams.get('access_type')).toBeNull();
+  expect(new URL(next.authorizationUrl!).searchParams.get('prompt')).toBe('select_account');
+  expect(next.context.config.oauth.accessToken).toBe('existing-access');
+});
 
 test('#1432 persists absolute expiry and saves expiry-only changes', async () => {
   const a = await provider('alice');
@@ -759,3 +983,205 @@ test('#1432 invalid_grant clears rejected credentials and prepares authorization
   expect(restored.context.config.oauth.refreshToken).toBeUndefined();
   expect(restored.context.authorizationUrl).toBeDefined();
 });
+
+test('OpenAPI personal OAuth exchanges PKCE codes and uses isolated, rotated tokens over HTTP', async () => {
+  const originalDefinition = structuredClone(mockDefinition);
+  const app = express();
+  const challenges = new Map<string, string>();
+  const refreshes: string[] = [];
+  app.get('/authorize', (req, res) => {
+    const username = String(req.query.user);
+    challenges.set(username, String(req.query.code_challenge));
+    const callback = new URL(String(req.query.redirect_uri));
+    callback.searchParams.set('state', String(req.query.state));
+    callback.searchParams.set('code', username);
+    res.redirect(callback.href);
+  });
+  app.post('/token', express.urlencoded({ extended: false }), (req, res) => {
+    const { code, code_verifier, grant_type, refresh_token } = req.body;
+    if (grant_type === 'authorization_code') {
+      if (createHash('sha256').update(code_verifier).digest('base64url') !== challenges.get(code)) {
+        res.status(400).json({ error: 'invalid_grant' });
+        return;
+      }
+      res.json({
+        access_token: 'initial-' + code,
+        refresh_token: 'refresh-' + code,
+        token_type: 'Bearer',
+        ...(code === 'alice' ? { expires_in: 1 } : {}),
+      });
+      return;
+    }
+    refreshes.push(refresh_token);
+    const username = refresh_token.slice('refresh-'.length);
+    res.json({
+      access_token: 'renewed-' + username,
+      ...(username === 'alice' ? { refresh_token: 'rotated-alice' } : {}),
+      token_type: 'Bearer',
+      expires_in: 3600,
+    });
+  });
+  app.post('/personal/:name', authenticatedRouteRateLimiter, (req, res) => {
+    Object.assign(req, { user: { username: req.header('x-test-user') } });
+    return managePersonalOAuth(req, res);
+  });
+  app.get('/oauth/callback', mcpConnectionRateLimiter, async (req, res) => {
+    try {
+      const completed = await completePersonalOAuth(
+        String(req.query.state),
+        String(req.query.code),
+      );
+      res.sendStatus(completed ? 200 : 400);
+    } catch {
+      res.sendStatus(500);
+    }
+  });
+  app.get('/me', (req, res) => {
+    const authorization = req.header('authorization');
+    if (authorization === 'Bearer initial-bob') return res.sendStatus(401);
+    res.json({ authorization });
+  });
+  app.get('/openapi.json', (req, res) => {
+    if (req.header('authorization')) return res.sendStatus(400);
+    res.json({
+      openapi: '3.0.3',
+      info: { title: 'Test API', version: '1' },
+      paths: { '/me': { get: { operationId: 'me', responses: { 200: { description: 'OK' } } } } },
+    });
+  });
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await new Promise<void>((resolve, reject) =>
+      server.once('listening', resolve).once('error', reject),
+    );
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing test server address');
+    const origin = `http://127.0.0.1:${address.port}`;
+    Object.assign(mockDefinition, {
+      type: 'openapi',
+      url: undefined,
+      owner: 'admin',
+      openapi: { url: origin + '/openapi.json' },
+      oauth: {
+        identityMode: 'personal',
+        clientId: 'test-client',
+        authorizationEndpoint: origin + '/authorize',
+        tokenEndpoint: origin + '/token',
+        redirectUri: origin + '/oauth/callback',
+        authorizationParams: { access_type: 'offline', prompt: 'consent' },
+      },
+    });
+    jest
+      .mocked(createOAuthFetch)
+      .mockImplementation(
+        jest.requireActual('../../src/services/oauthClientRegistration.js').createOAuthFetch,
+      );
+    const http = request(server);
+    const clients = [];
+    for (const username of ['alice', 'bob']) {
+      const started = await http.post('/personal/gitlab').set('x-test-user', username).expect(200);
+      const url = new URL(started.body.data.authorizationUrl);
+      expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+      expect(url.searchParams.get('access_type')).toBe('offline');
+      expect(url.searchParams.get('prompt')).toBe('consent');
+      url.searchParams.set('user', username);
+      const authorized = await http.get(url.pathname + url.search).expect(302);
+      const callback = new URL(authorized.headers.location);
+      await http.get(callback.pathname + callback.search).expect(200);
+      await http.get(callback.pathname + callback.search).expect(400);
+
+      const auth = await provider(username);
+      const client = new OpenAPIClient(auth.context.config, {
+        getPersonalAccessToken: auth.provider.openApiAccessToken.bind(auth.provider),
+      });
+      await client.initialize();
+      clients.push(client);
+    }
+    const alice = await provider('alice');
+    jest
+      .spyOn(Date, 'now')
+      .mockReturnValue(alice.context.config.oauth.accessTokenExpiresAt! + 1000);
+    await expect(
+      Promise.all([
+        clients[0].callTool('me', {}),
+        clients[0].callTool('me', {}),
+        clients[1].callTool('me', {}),
+      ]),
+    ).resolves.toEqual([
+      { authorization: 'Bearer renewed-alice' },
+      { authorization: 'Bearer renewed-alice' },
+      { authorization: 'Bearer renewed-bob' },
+    ]);
+    expect(refreshes.sort()).toEqual(['refresh-alice', 'refresh-bob']);
+    expect((await provider('alice')).context.config.oauth.refreshToken).toBe('rotated-alice');
+    expect((await provider('bob')).context.config.oauth.refreshToken).toBe('refresh-bob');
+
+    const getPersonalAccessToken = jest.fn();
+    const client = new OpenAPIClient(
+      { ...mockDefinition, oauth: { ...mockDefinition.oauth, resource: 'https://other.example' } },
+      { getPersonalAccessToken },
+    );
+    await client.initialize();
+    await expect(client.callTool('me', {})).rejects.toThrow(
+      'outside the personal OAuth API origin',
+    );
+    expect(getPersonalAccessToken).not.toHaveBeenCalled();
+  } finally {
+    delete mockDefinition.openapi;
+    Object.assign(mockDefinition, originalDefinition);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test.each([true, false])(
+  'OpenAPI code exchange and refresh honor the non-loopback HTTP exception (%s)',
+  async (allowInsecureTokenEndpoint) => {
+    const originalDefinition = structuredClone(mockDefinition);
+    try {
+      Object.assign(mockDefinition, {
+        type: 'openapi',
+        url: undefined,
+        openapi: { url: 'https://api.example.com/openapi.json' },
+        oauth: {
+          identityMode: 'personal',
+          clientId: 'client',
+          authorizationEndpoint: issuer + '/authorize',
+          tokenEndpoint: issuer + '/token',
+          allowInsecureTokenEndpoint,
+        },
+      });
+      const alice = await provider('alice');
+      await alice.provider.startOpenApiAuthorization();
+      const callback = await provider('alice');
+      const exchange = callback.provider.finishOpenApiAuthorization('alice');
+      if (allowInsecureTokenEndpoint) {
+        await expect(exchange).resolves.toBeUndefined();
+        expect(tokenRequests[0].get('grant_type')).toBe('authorization_code');
+      } else {
+        await expect(exchange).rejects.toThrow('Refusing to send credentials');
+        expect(tokenRequests).toHaveLength(0);
+      }
+
+      const seed = await provider('alice');
+      await seed.context.persistTokens('gitlab', {
+        accessToken: 'expired',
+        accessTokenExpiresAt: Date.now() - 1000,
+        refreshToken: 'refresh-alice',
+      });
+      const refresh = (await provider('alice')).provider.openApiAccessToken();
+      if (allowInsecureTokenEndpoint) {
+        await expect(refresh).resolves.toBe('token-alice');
+        expect(tokenRequests.map((body) => body.get('grant_type'))).toEqual([
+          'authorization_code',
+          'refresh_token',
+        ]);
+      } else {
+        await expect(refresh).rejects.toThrow('Refusing to send credentials');
+        expect(tokenRequests).toHaveLength(0);
+      }
+    } finally {
+      delete mockDefinition.openapi;
+      Object.assign(mockDefinition, originalDefinition);
+    }
+  },
+);
