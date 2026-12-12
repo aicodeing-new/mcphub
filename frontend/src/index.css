@@ -1543,6 +1543,11 @@ button.hub-btn.primary.is-loading::after {
   line-height: 1.2;
 }
 
+button.group-route-node:hover {
+  background: var(--hub-surface-hover);
+  border-color: var(--hub-line);
+}
+
 .group-route-marker {
   display: grid;
   width: 0.75rem;
@@ -1561,7 +1566,7 @@ button.hub-btn.primary.is-loading::after {
 
 @container (min-width: 460px) {
   .group-route-diagram {
-    grid-template-columns: minmax(0, 1fr) clamp(2rem, 12cqw, 5rem) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) clamp(2rem, 7cqw, 4rem) minmax(11.5rem, 32%);
     gap: 0;
     min-height: 9rem;
   }

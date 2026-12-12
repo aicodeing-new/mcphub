@@ -22,6 +22,7 @@ import { useToast } from '@/contexts/ToastContext';
 import { useRuntimeSettings } from '@/hooks/useSettingsData';
 import type { BuiltinPublicationItem } from '@/hooks/useBuiltinCatalog';
 import type { GroupFormSection } from './GroupForm';
+import GroupPublishedTools from './GroupPublishedTools';
 import type { HostedSkill } from '../../../src/types/hostedSkill';
 import { formatTokens, percentSaved } from '@/utils/contextCost';
 
@@ -221,7 +222,13 @@ const GroupCard = ({
     entry.publishedServerId &&
     !directNames.has(entry.name) &&
     Array.isArray(entry.tools)
-      ? [{ name: entry.alias || entry.name, tools: entry.tools }]
+      ? [
+          {
+            id: entry.publishedServerId,
+            name: entry.alias?.trim() || entry.name,
+            tools: entry.tools,
+          },
+        ]
       : [],
   );
 
@@ -263,6 +270,9 @@ const GroupCard = ({
   const totalVisibleTools =
     groupServers.reduce((acc, s) => acc + tally(s).visibleTools, 0) +
     published.reduce((count, entry) => count + entry.tools.length, 0);
+
+  // Group-only servers have no direct cost or connection data for this viewer.
+  const costServerCount = published.length ? groupServers.length : (cost?.totalCount ?? 0);
 
   const skillNode = (
     <>
@@ -431,15 +441,13 @@ const GroupCard = ({
                     <span title={s.name}>{getServerDisplayName(group, s.name)}</span>
                   </span>
                   <span className="group-route-value hub-mono">
-                    {tn.visibleTools}/{tn.totalTools} tools
+                    {tn.visibleTools}/{t('groups.toolCount', { count: tn.totalTools })}
                   </span>
                 </div>
               );
             })}
-            {published.map(({ name, tools }) => (
-              <div key={name} data-route-source="server" className="group-route-node">
-                <span className="hub-mono min-w-0 wrap-anywhere">{name} · {tools.join(', ')}</span>
-              </div>
+            {published.map(({ id, name, tools }) => (
+              <GroupPublishedTools key={id} name={name} tools={tools} />
             ))}
             <div data-route-source={linksToMcp ? 'mcp' : undefined} className="group-route-node">
               {skillNode}
@@ -512,7 +520,9 @@ const GroupCard = ({
         <div>
           <div className="hub-mono">
             <span className="inline-block whitespace-nowrap">
-              <span style={{ color: 'var(--hub-ink-2)' }}>{groupServers.length + published.length}</span>{' '}
+              <span style={{ color: 'var(--hub-ink-2)' }}>
+                {groupServers.length + published.length}
+              </span>{' '}
               {t('nav.servers').toLowerCase()}
             </span>
             <span className="inline-block whitespace-nowrap">
@@ -537,11 +547,12 @@ const GroupCard = ({
               ) : null,
             )}
           </div>
-          {cost && (
+          {cost && (published.length === 0 || costServerCount > 0) && (
             <div className="hub-mono mt-1" style={{ fontSize: 11.5, color: 'var(--hub-ink-3)' }}>
               <div title={t('cost.estimate')}>
                 {t('cost.totalFootprint')}: {formatTokens(cost.direct.exposed)}/
                 {formatTokens(cost.direct.gross)}
+                {published.length > 0 && ` · ${t('groups.directServersOnly')}`}
               </div>
               {cost.smartRouting && (
                 <>
@@ -558,11 +569,11 @@ const GroupCard = ({
                   </div>
                 </>
               )}
-              {cost.connectedCount < cost.totalCount && (
+              {cost.connectedCount < costServerCount && (
                 <div>
                   {t('cost.connectedOf', {
                     connected: cost.connectedCount,
-                    total: cost.totalCount,
+                    total: costServerCount,
                   })}
                 </div>
               )}
