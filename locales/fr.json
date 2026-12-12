@@ -1624,6 +1624,20 @@
     "importFailed": "Échec de l'importation des groupes",
     "partialSuccess": "{{count}} groupe(s) sur {{total}} importé(s) avec succès. Certains groupes ont échoué :"
   },
+  "userGroups": {
+    "description": "Partagez les serveurs, les groupes MCP et les compétences avec vos équipes.",
+    "name": "Nom du groupe d’utilisateurs",
+    "members": "Membres",
+    "create": "Nouveau groupe d’utilisateurs",
+    "manage": "Gérer les membres",
+    "empty": "Aucun groupe d’utilisateurs",
+    "nameHint": "Le nom est sensible à la casse et ne peut contenir de virgule. Sélectionnez au moins un membre.",
+    "duplicate": "Ce groupe existe déjà. Gérez ses membres depuis la liste.",
+    "search": "Rechercher par nom d’utilisateur ou adresse e-mail",
+    "clearHint": "Si vous retirez tous les membres, le groupe disparaîtra de la liste. Réutiliser son nom rétablira les partages existants.",
+    "conflict": "La liste des membres a changé. Actualisez la page et réessayez.",
+    "saveError": "Impossible d’enregistrer les membres. Réessayez."
+  },
   "users": {
     "status": "Statut",
     "active": "Actif",

@@ -77,16 +77,20 @@ const EditUserForm = ({ user, onEdit, onCancel }: EditUserFormProps) => {
       const updateData: UserUpdateData & Record<string, unknown> = {
         allowStdioInstall: formData.allowStdioInstall,
         email: formData.email,
-        userGroups: [
+        ...(rolePayload ?? {}),
+      };
+
+      // A profile-only edit must not overwrite a concurrent group assignment.
+      if (formData.userGroups !== (user.userGroups ?? []).join(', ')) {
+        updateData.userGroups = [
           ...new Set(
             formData.userGroups
               .split(',')
               .map((name) => name.trim())
               .filter(Boolean),
           ),
-        ],
-        ...(rolePayload ?? {}),
-      };
+        ];
+      }
 
       if (formData.newPassword) {
         updateData.newPassword = formData.newPassword;

@@ -3,7 +3,7 @@ import { getAppDataSource } from '../db/connection.js';
 import { databaseTransaction, runAfterTransactionCommit } from '../db/transactionContext.js';
 import { UserDaoDbImpl } from '../dao/UserDaoDbImpl.js';
 import { revokeUserAuthorizationCodes, revokeUserTokens } from '../models/OAuth.js';
-import { IUser } from '../types/index.js';
+import { IUser, type UserGroupMembersUpdate } from '../types/index.js';
 import { getBearerKeyDao, getUserDao, getGroupDao, getServerDao } from '../dao/index.js';
 import type { RequestPrincipal } from './authorizationService.js';
 import { logger } from '../utils/logger.js';
@@ -122,6 +122,39 @@ const withUserAdminLock = async <T>(
     await runner.release();
   }
 };
+
+export const updateUserGroupMembers = async (
+  { name, members, previousMembers }: UserGroupMembersUpdate,
+  actor: RequestPrincipal,
+) =>
+  withUserAdminLock(async () => {
+    const dao = getUserDao();
+    const users = await dao.findAll();
+    const byName = new Map(users.map((user) => [user.username, user]));
+    const admin = byName.get(actor.username);
+    if (actor.credentialEligible !== false && (!admin?.isAdmin || admin.disabled)) {
+      throw new UserAdminConflict('Administrator access changed');
+    }
+
+    const current = new Set(
+      users.filter((user) => user.userGroups?.includes(name)).map((user) => user.username),
+    );
+    const selected = new Set(members);
+    const added = [...selected].filter((username) => !current.has(username));
+    const removed = [...current].filter((username) => !selected.has(username));
+    if (!added.length && !removed.length) return { added, removed };
+
+    const previous = new Set(previousMembers);
+    if (
+      current.size !== previous.size ||
+      previousMembers.some((username) => !current.has(username)) ||
+      added.some((username) => !byName.has(username))
+    ) {
+      throw new UserAdminConflict('Group members changed. Refresh before saving.');
+    }
+    await dao.changeGroupMembers(name, added, removed);
+    return { added, removed };
+  });
 
 const requireOtherEnabledAdmin = async (user: IUser): Promise<void> => {
   if (

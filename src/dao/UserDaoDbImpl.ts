@@ -138,4 +138,8 @@ export class UserDaoDbImpl implements UserDao {
     const users = await this.repository.findAdmins();
     return users.map((u) => this.toIUser(u));
   }
+
+  async changeGroupMembers(name: string, added: string[], removed: string[]): Promise<void> {
+    await this.repository.changeGroupMembers(name, added, removed);
+  }
 }

@@ -49,7 +49,7 @@ import { initOAuthServer } from './services/oauthServerService.js';
 import { safeStringify } from './utils/serialization.js';
 import { resolveTrustProxySetting } from './utils/proxyTrust.js';
 import { resolveCorsOrigin } from './utils/corsOrigin.js';
-import { setFrontendDistPath } from './utils/frontendShell.js';
+import { readFrontendShell, setFrontendDistPath } from './utils/frontendShell.js';
 import http from 'http';
 import type { Socket } from 'net';
 import { mcpConnectionRateLimiter, spaPageRateLimiter } from './utils/rateLimit.js';
@@ -300,7 +300,12 @@ export class AppServer {
 
       // Add the wildcard route for SPA with base path
       if (fs.existsSync(path.join(this.frontendPath, 'index.html'))) {
-        this.app.get(`${this.basePath}/*`, spaPageRateLimiter, (_req, res) => {
+        const nestedPage = readFrontendShell(this.basePath);
+        this.app.get(`${this.basePath}/*`, spaPageRateLimiter, (req, res) => {
+          if (nestedPage && req.path.slice(this.basePath.length + 1).includes('/')) {
+            res.type('html').send(nestedPage);
+            return;
+          }
           res.sendFile(path.join(this.frontendPath!, 'index.html'));
         });
 

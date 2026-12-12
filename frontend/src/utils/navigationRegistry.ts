@@ -6,6 +6,7 @@ import {
 } from '../extensions/registry';
 import {
   canManageSkills,
+  canManageUserGroups,
   canManageUsers,
   canViewActivity,
   canViewAudit,
@@ -30,6 +31,7 @@ export type NavIconId =
   | 'resources'
   | 'skills'
   | 'users'
+  | 'userGroups'
   | 'activity'
   | 'audit'
   | 'logs'
@@ -48,6 +50,7 @@ export type NavAccessRule =
   | 'viewPrompts'
   | 'viewResources'
   | 'manageUsers'
+  | 'manageUserGroups'
   | 'manageSkills'
   | 'viewLogs'
   | 'viewActivity'
@@ -170,6 +173,13 @@ export const SIDEBAR_SECTIONS: NavSectionMeta[] = [
         access: 'manageUsers',
       },
       {
+        id: 'user-groups',
+        path: '/user-groups',
+        labelKey: 'users.userGroups',
+        icon: 'userGroups',
+        access: 'manageUserGroups',
+      },
+      {
         id: 'activity',
         path: '/activity',
         labelKey: 'nav.activity',
@@ -247,6 +257,8 @@ export const canAccessNavRule = (rule: NavAccessRule, context: NavAccessContext)
       return canViewResources(context.user, context.capabilities);
     case 'manageUsers':
       return canManageUsers(context.user, context.capabilities);
+    case 'manageUserGroups':
+      return canManageUserGroups(context.user);
     case 'manageSkills':
       return canManageSkills(context.user, context.capabilities);
     case 'viewLogs':

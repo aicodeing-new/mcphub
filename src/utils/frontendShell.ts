@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { joinBasePath } from './basePath.js';
 import type { ResourceTarget } from './oauthConsentResource.js';
 import { logger } from './logger.js';
 
@@ -67,24 +68,9 @@ function escapeHtmlAttribute(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
-/**
- * Inject the OAuth consent context into the built SPA shell and return the
- * resulting HTML document, or `null` when no frontend build is available.
- *
- * Two things must be injected:
- *
- * - A `<base>` element as the first child of `<head>`. The SPA's built
- *   `index.html` references assets with relative paths (`./assets/...`), which
- *   resolve against the current URL. `/oauth/authorize` lives in a non-root
- *   directory, so without `<base>` every asset request would 404. The base
- *   must be the first element in `<head>` so it applies to the script/link
- *   tags that follow it.
- *
- * - The consent context as an inline script (`</script>` is neutralized to
- *   avoid breaking out of the script element). The SPA reads it from
- *   `window.__OAUTH_CONSENT_CONTEXT__` when rendering the consent page.
- */
-export function injectOAuthConsentShell(context: OAuthConsentContext): string | null {
+// Nested pages such as /market/:serverName and /oauth/authorize need the
+// dashboard base before any relative ./assets/... script or stylesheet.
+export function readFrontendShell(basePath: string): string | null {
   if (!frontendDistPath) {
     return null;
   }
@@ -98,28 +84,24 @@ export function injectOAuthConsentShell(context: OAuthConsentContext): string | 
   try {
     html = fs.readFileSync(indexPath, 'utf8');
   } catch (error) {
-    logger.warn('Failed to read frontend index.html for OAuth consent shell:', error);
+    logger.warn('Failed to read frontend index.html:', error);
     return null;
   }
 
-  // BASE_PATH mirrors src/config/index.ts (the only source of basePath).
-  const basePath = process.env.BASE_PATH || '';
-  const baseHref = `${basePath}/`;
+  const baseHref = joinBasePath(basePath, '/');
   const baseTag = `<base href="${escapeHtmlAttribute(baseHref)}">`;
+  return html.replace(/<head\b[^>]*>/i, (head) => head + baseTag);
+}
+
+/** Boot the consent screen with the validated request context. */
+export function injectOAuthConsentShell(context: OAuthConsentContext): string | null {
+  let html = readFrontendShell(process.env.BASE_PATH || '');
+  if (!html) return null;
 
   // Neutralize `</script>` / `<!--` so the serialized context cannot break out
   // of the inline script element.
   const safeJson = JSON.stringify(context).replace(/</g, '\\u003c');
   const contextScript = `<script>window.__OAUTH_CONSENT_CONTEXT__ = ${safeJson};</script>`;
-
-  // `<base>` must precede every relative resource reference, so place it
-  // directly after the opening <head> tag (index.html uses a plain `<head>`).
-  const headRe = /<head([^>]*)>/i;
-  const headMatch = html.match(headRe);
-  if (headMatch) {
-    const headTag = headMatch[0];
-    html = html.replace(headTag, `${headTag}${baseTag}`);
-  }
 
   // Inject the context script at the end of <head>, before the deferred module
   // entry executes, so the SPA always sees it after boot.

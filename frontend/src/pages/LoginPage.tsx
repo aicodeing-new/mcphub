@@ -2,7 +2,7 @@ import { useBranding } from '@/contexts/BrandingContext';
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { BookOpen, AlertCircle, KeyRound } from 'lucide-react';
+import { AlertCircle, KeyRound } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { getToken } from '../services/authService';
 import { getPublicConfig } from '../services/configService';
@@ -251,24 +251,6 @@ const LoginPage: React.FC = () => {
     >
       {/* Top-right controls */}
       <div className="absolute top-3 right-4 z-20 flex items-center gap-1">
-        <a
-          href="https://github.com/samanhappy/mcphub"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="hub-icon-btn"
-          aria-label="GitHub Repository"
-        >
-          <GitHubIcon className="h-4 w-4" />
-        </a>
-        <a
-          href="https://docs.mcphub.app"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="hub-icon-btn"
-          aria-label="Documentation"
-        >
-          <BookOpen className="h-4 w-4" />
-        </a>
         <ThemeSwitch />
         <LanguageSwitch />
       </div>

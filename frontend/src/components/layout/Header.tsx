@@ -1,11 +1,10 @@
 import React, { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useLocation, useParams } from 'react-router-dom';
-import { BookOpen, Menu } from 'lucide-react';
+import { Menu } from 'lucide-react';
 import { useBranding } from '@/contexts/BrandingContext';
 import ThemeSwitch from '@/components/ui/ThemeSwitch';
 import LanguageSwitch from '@/components/ui/LanguageSwitch';
-import GitHubIcon from '@/components/icons/GitHubIcon';
 import { useEmbeddingSync } from '@/contexts/EmbeddingSyncContext';
 import { resolveBreadcrumbs } from '@/utils/navigationRegistry';
 
@@ -108,26 +107,6 @@ const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
       </div>
 
       <div className="ml-auto flex items-center gap-1 shrink-0">
-        <a
-          href="https://github.com/samanhappy/mcphub"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="hub-icon-btn"
-          aria-label={t('header.github')}
-          title={t('header.github')}
-        >
-          <GitHubIcon className="h-4 w-4" />
-        </a>
-        <a
-          href="https://docs.mcphub.app"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="hub-icon-btn"
-          aria-label={t('header.documentation')}
-          title={t('header.documentation')}
-        >
-          <BookOpen className="h-4 w-4" aria-hidden="true" />
-        </a>
         <ThemeSwitch />
         <LanguageSwitch />
       </div>

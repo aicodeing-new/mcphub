@@ -48,6 +48,9 @@ export interface UserDao extends BaseDao<IUser, string> {
    * Find all admin users
    */
   findAdmins(): Promise<IUser[]>;
+
+  /** Apply a single group edit without replacing any other memberships. */
+  changeGroupMembers(name: string, added: string[], removed: string[]): Promise<void>;
 }
 
 // Serializes user writes in JSON mode. Each write reads, checks and rewrites the
@@ -186,6 +189,25 @@ export class UserDaoImpl extends JsonFileBaseDao implements UserDao {
     const hashedPassword = await bcrypt.hash(newPassword, 10);
     const result = await this.update(username, { password: hashedPassword });
     return result !== null;
+  }
+
+  async changeGroupMembers(name: string, added: string[], removed: string[]): Promise<void> {
+    return runUserWrite(async () => {
+      const settings = this.loadSettingsSync(true);
+      const joining = new Set(added);
+      const leaving = new Set(removed);
+      const users = (settings.users ?? []).map((user) => {
+        const groups = user.userGroups ?? [];
+        if (joining.has(user.username)) {
+          return { ...user, userGroups: [...groups, name] };
+        }
+        if (leaving.has(user.username)) {
+          return { ...user, userGroups: groups.filter((group) => group !== name) };
+        }
+        return user;
+      });
+      this.saveSettingsSync({ ...settings, users });
+    });
   }
 
   async delete(username: string): Promise<boolean> {

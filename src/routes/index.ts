@@ -81,6 +81,7 @@ import {
   getUsers,
   getUser,
   createUser,
+  updateGroupMembers,
   updateExistingUser,
   deleteExistingUser,
   getUserStats,
@@ -641,6 +642,11 @@ export const initRoutes = async (app: express.Application): Promise<void> => {
   authenticatedRouter.get('/users', requireManagementPermission('user.read'), getUsers);
   authenticatedRouter.get('/users/:username', requireManagementPermission('user.read'), getUser);
   authenticatedRouter.post('/users', requireManagementPermission('user.manage'), createUser);
+  authenticatedRouter.put(
+    '/users/groups/members',
+    requireManagementPermission('user.manage'),
+    updateGroupMembers,
+  );
   authenticatedRouter.put(
     '/users/:username',
     requireManagementPermission('user.manage'),

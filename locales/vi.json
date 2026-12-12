@@ -1619,6 +1619,20 @@
     "importFailed": "Nhập nhóm thất bại",
     "partialSuccess": "Nhập thành công {{count}} trong tổng số {{total}} nhóm. Một vài nhóm bị lỗi:"
   },
+  "userGroups": {
+    "description": "Chia sẻ máy chủ, nhóm MCP và kỹ năng với các nhóm người dùng.",
+    "name": "Tên nhóm người dùng",
+    "members": "Thành viên",
+    "create": "Tạo nhóm người dùng",
+    "manage": "Quản lý thành viên",
+    "empty": "Chưa có nhóm người dùng",
+    "nameHint": "Tên phân biệt chữ hoa, chữ thường và không được chứa dấu phẩy. Chọn ít nhất một thành viên.",
+    "duplicate": "Nhóm này đã tồn tại. Hãy quản lý thành viên trong danh sách.",
+    "search": "Tìm theo tên người dùng hoặc email",
+    "clearHint": "Khi xóa tất cả thành viên, nhóm sẽ biến mất khỏi danh sách. Việc dùng lại tên nhóm sẽ khôi phục các quyền chia sẻ hiện có.",
+    "conflict": "Danh sách thành viên đã thay đổi. Hãy tải lại và thử lại.",
+    "saveError": "Không lưu được thành viên. Vui lòng thử lại."
+  },
   "users": {
     "status": "Trạng thái",
     "active": "Hoạt động",

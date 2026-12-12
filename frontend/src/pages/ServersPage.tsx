@@ -13,6 +13,8 @@ import { useServerData } from '@/hooks/useServerData';
 import { useRuntimeSettings } from '@/hooks/useSettingsData';
 import { useToolBaselines } from '@/hooks/useNewTools';
 import { useAuth } from '@/contexts/AuthContext';
+import { useCapabilities } from '@/hooks/useCapabilities';
+import { canViewMarket } from '@/utils/navigationPermissions';
 import { serverCostRevision } from '@/utils/costRevision';
 import { useCostData } from '@/hooks/useCostData';
 import {
@@ -57,6 +59,7 @@ const ServersPage: React.FC = () => {
   const { serverCosts } = useCostData(serverCostRevision(allServers));
   const { nameSeparator, initialLoading } = useRuntimeSettings();
   const { auth } = useAuth();
+  const { capabilities } = useCapabilities();
   useToolBaselines(
     allServers,
     nameSeparator,
@@ -226,9 +229,11 @@ const ServersPage: React.FC = () => {
           </p>
         </div>
         <div className="flex gap-2">
-          <button className="hub-btn" onClick={() => navigate('/market')}>
-            <Plus size={13} /> {t('nav.market')}
-          </button>
+          {canViewMarket(auth.user, capabilities) && (
+            <button className="hub-btn" onClick={() => navigate('/market')}>
+              <Plus size={13} /> {t('nav.market')}
+            </button>
+          )}
           <button className="hub-btn" onClick={() => setShowJsonImport(true)}>
             <FileCode size={13} /> {t('jsonImport.button')}
           </button>

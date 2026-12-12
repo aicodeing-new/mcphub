@@ -23,9 +23,9 @@ describe('navigationRegistry', () => {
     'prompt.list': 'allow',
     'resource.list': 'allow',
     'skill.list': 'allow',
-    'market.read': 'allow',
-    'cloud.read': 'allow',
-    'registry.read': 'allow',
+    'market.read': 'deny',
+    'cloud.read': 'deny',
+    'registry.read': 'deny',
     'settings.read': 'allow',
     'activity.read': 'allow',
     'user.manage': 'deny',
@@ -67,6 +67,7 @@ describe('navigationRegistry', () => {
     expect(sections[1].items.map((i) => i.id)).toEqual(['prompts', 'resources', 'skills']);
     expect(sections[2].items.map((i) => i.id)).toEqual([
       'users',
+      'user-groups',
       'activity',
       'audit',
       'logs',
@@ -82,6 +83,7 @@ describe('navigationRegistry', () => {
     });
     expect(adminWithoutActivityOrAudit[2].items.map((i) => i.id)).toEqual([
       'users',
+      'user-groups',
       'logs',
       'settings',
     ]);
@@ -93,6 +95,7 @@ describe('navigationRegistry', () => {
     });
     expect(adminWithAuditOnly[2].items.map((i) => i.id)).toEqual([
       'users',
+      'user-groups',
       'audit',
       'logs',
       'settings',
@@ -105,6 +108,7 @@ describe('navigationRegistry', () => {
       auditAvailable: true,
     });
     expect(userSections.map((s) => s.id)).toEqual(['workspace', 'capabilities', 'system']);
+    expect(userSections[0].items.map((i) => i.id)).toEqual(['dashboard', 'servers', 'groups']);
     expect(userSections[1].items.map((i) => i.id)).toEqual(['prompts', 'resources', 'skills']);
     expect(userSections[2].items.map((i) => i.id)).toEqual(['activity', 'settings']);
   });
@@ -136,7 +140,7 @@ describe('navigationRegistry', () => {
     // The market page browses three catalogs, so one of them keeps the entry.
     const registryOnly = getVisibleSidebarSections({
       user: ordinaryUser,
-      capabilities: { ...ordinaryCapabilities, 'market.read': 'deny', 'cloud.read': 'deny' },
+      capabilities: { ...ordinaryCapabilities, 'registry.read': 'allow' },
     });
     expect(registryOnly[0].items.map((i) => i.id)).toContain('market');
   });
@@ -150,7 +154,7 @@ describe('navigationRegistry', () => {
       auditAvailable: true,
     });
 
-    expect(sections[0].items.map((i) => i.id)).toEqual(['dashboard', 'servers', 'groups', 'market']);
+    expect(sections[0].items.map((i) => i.id)).toEqual(['dashboard', 'servers', 'groups']);
     expect(sections[1].items.map((i) => i.id)).toEqual(['prompts', 'resources']);
     expect(sections[2].items.map((i) => i.id)).toEqual(['settings']);
   });
@@ -166,6 +170,10 @@ describe('navigationRegistry', () => {
   it('resolves clickable breadcrumbs for workspace, market details, and account pages', () => {
     const t = (key: string) => key;
 
+    expect(resolveBreadcrumbs('/user-groups', {}, 'MCPHub', t)).toEqual([
+      { label: 'MCPHub', to: '/' },
+      { label: 'users.userGroups' },
+    ]);
     expect(resolveBreadcrumbs('/', {}, 'MCPHub', t)).toEqual([
       { label: 'MCPHub', to: '/' },
       { label: 'nav.dashboard' },

@@ -1625,6 +1625,20 @@
     "importFailed": "Error al importar los grupos",
     "partialSuccess": "Se han importado {{count}} de {{total}} grupos correctamente. Algunos grupos han fallado:"
   },
+  "userGroups": {
+    "description": "Comparte servidores, grupos MCP y habilidades con equipos.",
+    "name": "Nombre del grupo de usuarios",
+    "members": "Miembros",
+    "create": "Nuevo grupo de usuarios",
+    "manage": "Gestionar miembros",
+    "empty": "Todavía no hay grupos de usuarios",
+    "nameHint": "El nombre distingue mayúsculas y minúsculas y no admite comas. Selecciona al menos un miembro.",
+    "duplicate": "El grupo ya existe. Gestiona sus miembros desde la lista.",
+    "search": "Buscar por nombre de usuario o correo",
+    "clearHint": "Al quitar a todos los miembros, el grupo desaparece de la lista. Si se reutiliza su nombre, se recuperan los permisos compartidos.",
+    "conflict": "La lista de miembros ha cambiado. Actualiza la página e inténtalo de nuevo.",
+    "saveError": "No se pudieron guardar los miembros. Inténtalo de nuevo."
+  },
   "users": {
     "status": "Estado",
     "active": "Activa",

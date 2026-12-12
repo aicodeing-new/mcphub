@@ -110,7 +110,12 @@ describe('navigationPermissions', () => {
         expect(canView({ isAdmin: false })).toBe(true);
         expect(canView({ isAdmin: false }, null)).toBe(true);
       }
-      expect(canViewMarket({ isAdmin: false }, null)).toBe(true);
+    });
+
+    it('requires a catalog grant for non-admins even when the report is missing', () => {
+      expect(canViewMarket({ isAdmin: false }, null)).toBe(false);
+      expect(canViewMarket({ isAdmin: false })).toBe(false);
+      expect(canViewMarket({ isAdmin: true }, null)).toBe(true);
     });
 
     it('opens the market for any of the three catalogs it browses', () => {

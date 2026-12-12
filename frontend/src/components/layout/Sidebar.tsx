@@ -14,6 +14,7 @@ import {
   Server as ServerIcon,
   Settings as SettingsIcon,
   Store,
+  UsersRound,
   Users as UsersIcon,
   X,
 } from 'lucide-react';
@@ -47,6 +48,7 @@ const SIDEBAR_ICON_MAP: Partial<Record<NavIconId, React.ReactNode>> = {
   resources: <FileText className="h-4 w-4" aria-hidden="true" />,
   skills: <Blocks className="h-4 w-4" aria-hidden="true" />,
   users: <UsersIcon className="h-4 w-4" aria-hidden="true" />,
+  userGroups: <UsersRound className="h-4 w-4" aria-hidden="true" />,
   activity: <Activity className="h-4 w-4" aria-hidden="true" />,
   audit: <ClipboardList className="h-4 w-4" aria-hidden="true" />,
   logs: <ScrollText className="h-4 w-4" aria-hidden="true" />,
@@ -291,7 +293,7 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed, mobileOpen = false, onClos
 
         {/* User profile & account menu */}
         <div className="p-2 border-t border-[var(--hub-line)]">
-          <UserProfileMenu collapsed={isCompact} version={appVersion} onNavigate={onCloseMobile} />
+          <UserProfileMenu collapsed={isCompact} onNavigate={onCloseMobile} />
         </div>
       </aside>
     </>

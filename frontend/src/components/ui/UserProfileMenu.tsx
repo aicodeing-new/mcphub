@@ -4,7 +4,6 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import {
   ChevronsUpDown,
   Fingerprint,
-  Info,
   KeyRound,
   Lock,
   LogOut,
@@ -12,17 +11,6 @@ import {
   User,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import AboutDialog from './AboutDialog';
-import SponsorDialog from './SponsorDialog';
-import WeChatDialog from './WeChatDialog';
-import WeChatIcon from '@/components/icons/WeChatIcon';
-import DiscordIcon from '@/components/icons/DiscordIcon';
-import SponsorIcon from '@/components/icons/SponsorIcon';
-import { ChangelogUpdateInfo } from '@/types';
-import {
-  fetchChangelogUpdateInfo,
-  shouldShowUpdateBadge,
-} from '@/services/changelogService';
 import {
   ACCOUNT_MENU_ITEMS,
   isAccountRoute,
@@ -31,7 +19,6 @@ import {
 
 interface UserProfileMenuProps {
   collapsed: boolean;
-  version: string;
   onNavigate?: () => void;
 }
 
@@ -47,43 +34,18 @@ const MENU_ITEM_CLASS =
   'text-[var(--hub-ink-2)] hover:bg-[var(--hub-surface-hover)] hover:text-[var(--hub-ink)] ' +
   'focus:outline-none focus-visible:bg-[var(--hub-surface-hover)] focus-visible:text-[var(--hub-ink)]';
 
-const UserProfileMenu: React.FC<UserProfileMenuProps> = ({ collapsed, version, onNavigate }) => {
-  const { t, i18n } = useTranslation();
+const UserProfileMenu: React.FC<UserProfileMenuProps> = ({ collapsed, onNavigate }) => {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
   const { auth, logout } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
-  const [showNewVersionInfo, setShowNewVersionInfo] = useState(false);
-  const [showAboutDialog, setShowAboutDialog] = useState(false);
-  const [sponsorDialogOpen, setSponsorDialogOpen] = useState(false);
-  const [wechatDialogOpen, setWechatDialogOpen] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<ChangelogUpdateInfo | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   const accountRouteActive = isAccountRoute(location.pathname);
   const displayName = auth.user?.username || t('auth.user');
-  const isChineseLocale = (i18n.resolvedLanguage || i18n.language || '').startsWith('zh');
-
-  // Check for new version on login and component mount.
-  useEffect(() => {
-    const checkForNewVersion = async () => {
-      try {
-        const info = await fetchChangelogUpdateInfo({
-          currentVersion: version,
-          locale: i18n.language,
-        });
-        setUpdateInfo(info);
-        setShowNewVersionInfo(shouldShowUpdateBadge(info));
-      } catch (error) {
-        console.error('Error checking for new version:', error);
-      }
-    };
-
-    void checkForNewVersion();
-  }, [version, i18n.language]);
-
   const closeMenu = useCallback((restoreFocus = false) => {
     setIsOpen(false);
     if (restoreFocus) {
@@ -151,21 +113,6 @@ const UserProfileMenu: React.FC<UserProfileMenuProps> = ({ collapsed, version, o
     navigate('/login');
   };
 
-  const handleAboutClick = () => {
-    setShowAboutDialog(true);
-    setIsOpen(false);
-  };
-
-  const handleSponsorClick = () => {
-    setSponsorDialogOpen(true);
-    setIsOpen(false);
-  };
-
-  const handleWeChatClick = () => {
-    setWechatDialogOpen(true);
-    setIsOpen(false);
-  };
-
   return (
     <div ref={containerRef} className="relative">
       <button
@@ -184,16 +131,8 @@ const UserProfileMenu: React.FC<UserProfileMenuProps> = ({ collapsed, version, o
             : 'text-[var(--hub-ink-2)] hover:bg-[var(--hub-surface-hover)] hover:text-[var(--hub-ink)]',
         ].join(' ')}
       >
-        <div className="relative flex-shrink-0">
-          <div className="grid h-6 w-6 place-items-center rounded-full border border-[var(--hub-line)] bg-[var(--hub-surface)] text-[var(--hub-ink-2)]">
-            <User className="h-3.5 w-3.5" aria-hidden="true" />
-          </div>
-          {showNewVersionInfo && (
-            <span
-              className="absolute -top-0.5 -right-0.5 block h-2 w-2 rounded-full ring-2 ring-[var(--hub-bg-2)]"
-              style={{ background: 'var(--hub-err)' }}
-            />
-          )}
+        <div className="grid h-6 w-6 shrink-0 place-items-center rounded-full border border-[var(--hub-line)] bg-[var(--hub-surface)] text-[var(--hub-ink-2)]">
+          <User className="h-3.5 w-3.5" aria-hidden="true" />
         </div>
         {!collapsed && (
           <>
@@ -257,59 +196,6 @@ const UserProfileMenu: React.FC<UserProfileMenuProps> = ({ collapsed, version, o
 
           <div className="my-1 border-t border-[var(--hub-line-2)]" role="separator" />
 
-          {/* About & Community */}
-          <button
-            type="button"
-            role="menuitem"
-            onClick={handleAboutClick}
-            className={MENU_ITEM_CLASS}
-          >
-            <Info className="h-4 w-4 shrink-0 text-[var(--hub-ink-3)]" aria-hidden="true" />
-            <span className="truncate">{t('about.title')}</span>
-            {showNewVersionInfo && (
-              <span
-                className="ml-auto block h-2 w-2 shrink-0 rounded-full"
-                style={{ background: 'var(--hub-err)' }}
-              />
-            )}
-          </button>
-
-          <button
-            type="button"
-            role="menuitem"
-            onClick={handleSponsorClick}
-            className={MENU_ITEM_CLASS}
-          >
-            <SponsorIcon className="h-4 w-4 shrink-0 text-[var(--hub-ink-3)]" />
-            <span className="truncate">{t('sponsor.label')}</span>
-          </button>
-
-          {isChineseLocale ? (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={handleWeChatClick}
-              className={MENU_ITEM_CLASS}
-            >
-              <WeChatIcon className="h-4 w-4 shrink-0 text-[var(--hub-ink-3)]" />
-              <span className="truncate">{t('wechat.label')}</span>
-            </button>
-          ) : (
-            <a
-              href="https://discord.gg/2BJehJZVH5"
-              target="_blank"
-              rel="noopener noreferrer"
-              role="menuitem"
-              onClick={() => setIsOpen(false)}
-              className={MENU_ITEM_CLASS}
-            >
-              <DiscordIcon className="h-4 w-4 shrink-0 text-[var(--hub-ink-3)]" />
-              <span className="truncate">{t('discord.label')}</span>
-            </a>
-          )}
-
-          <div className="my-1 border-t border-[var(--hub-line-2)]" role="separator" />
-
           {/* Session */}
           <button
             type="button"
@@ -326,27 +212,6 @@ const UserProfileMenu: React.FC<UserProfileMenuProps> = ({ collapsed, version, o
           </button>
         </div>
       )}
-
-      {/* About dialog */}
-      <AboutDialog
-        isOpen={showAboutDialog}
-        onClose={() => setShowAboutDialog(false)}
-        version={version}
-        initialUpdateInfo={updateInfo}
-        onUpdateInfoChange={(info) => {
-          setUpdateInfo(info);
-          setShowNewVersionInfo(shouldShowUpdateBadge(info));
-        }}
-        onDismissUpdate={() => {
-          setShowNewVersionInfo(false);
-        }}
-      />
-
-      {/* Sponsor dialog */}
-      <SponsorDialog open={sponsorDialogOpen} onOpenChange={setSponsorDialogOpen} />
-
-      {/* WeChat dialog */}
-      <WeChatDialog open={wechatDialogOpen} onOpenChange={setWechatDialogOpen} />
     </div>
   );
 };

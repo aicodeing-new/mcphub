@@ -1622,6 +1622,20 @@
     "importFailed": "Failed to import groups",
     "partialSuccess": "Imported {{count}} of {{total}} groups successfully. Some groups failed:"
   },
+  "userGroups": {
+    "description": "Share servers, MCP groups and skills with teams.",
+    "name": "User group name",
+    "members": "Members",
+    "create": "New user group",
+    "manage": "Manage members",
+    "empty": "No user groups yet",
+    "nameHint": "Names are case-sensitive and cannot contain commas. Select at least one member.",
+    "duplicate": "This group already exists. Manage its members from the list.",
+    "search": "Search by username or email",
+    "clearHint": "Removing every member hides this group from the list. Reusing its name restores existing shares.",
+    "conflict": "Membership has changed. Refresh and try again.",
+    "saveError": "Could not save the members. Try again."
+  },
   "users": {
     "status": "Status",
     "active": "Active",

@@ -79,6 +79,7 @@ export const ANCHORABLE_EXTENSION_NAV_ITEMS: ReadonlyMap<string, FrontendExtensi
     ['resources', 'capabilities'],
     ['skills', 'capabilities'],
     ['users', 'system'],
+    ['user-groups', 'system'],
     ['activity', 'system'],
     ['audit', 'system'],
     ['logs', 'system'],
@@ -135,6 +136,7 @@ export const RESERVED_EXTENSION_PATH_SEGMENTS: ReadonlySet<string> = new Set([
   'skills',
   'sse',
   'users',
+  'user-groups',
 ]);
 
 const EXTENSION_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;

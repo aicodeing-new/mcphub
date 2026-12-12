@@ -133,6 +133,9 @@ describe('legacy evaluator management policy (Community parity)', () => {
       'system.config.manage',
       'credential.manage',
       'key.manage',
+      'market.read',
+      'cloud.read',
+      'registry.read',
       'cloud.tool.invoke',
       'settings.safe.manage',
     ];
@@ -287,9 +290,6 @@ describe('legacy evaluator management policy (Community parity)', () => {
       'skill.list',
       'settings.read',
       'cost.read',
-      'market.read',
-      'cloud.read',
-      'registry.read',
     ];
 
     it.each<[AuthorizationAction]>(OPEN_ACTIONS.map((action) => [action]))(

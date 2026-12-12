@@ -3,7 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { DataSource } from 'typeorm';
 import { scopedDataSource } from '../../src/db/transactionContext.js';
-import { updateUser } from '../../src/services/userService.js';
+import {
+  updateUser,
+  updateUserGroupMembers,
+  UserAdminConflict,
+} from '../../src/services/userService.js';
 import { UserDaoImpl } from '../../src/dao/UserDao.js';
 import { ServerDaoImpl } from '../../src/dao/ServerDao.js';
 import { UserDaoDbImpl } from '../../src/dao/UserDaoDbImpl.js';
@@ -64,6 +68,56 @@ it('persists JSON memberships and shares, and paginates using current membership
     expect((await new ServerDaoImpl().findById('shared'))?.sharedWithUserGroups).toEqual([
       'readers',
     ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+async function exerciseMembershipChanges() {
+  const actor = { username: 'group-admin', isAdmin: true };
+  const name = '研发组';
+  const initial = { name, members: ['alice', 'bob', 'alice'], previousMembers: [] };
+  await expect(updateUserGroupMembers(initial, actor)).resolves.toEqual({
+    added: ['alice', 'bob'],
+    removed: [],
+  });
+  await expect(updateUserGroupMembers(initial, actor)).resolves.toEqual({ added: [], removed: [] });
+  await expect(
+    updateUserGroupMembers({ ...initial, members: ['missing'] }, actor),
+  ).rejects.toThrow(UserAdminConflict);
+  expect((await mockUserDao.findByUsername('alice'))?.userGroups).toEqual(['ops', name]);
+  expect((await mockUserDao.findByUsername('bob'))?.userGroups).toEqual([name]);
+
+  const edit = { name, members: ['bob', 'carol'], previousMembers: ['alice', 'bob'] };
+  const results = await Promise.allSettled([
+    updateUserGroupMembers(edit, actor),
+    updateUserGroupMembers({ ...edit, members: ['alice'] }, actor),
+  ]);
+  expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+  const latest = (await mockUserDao.findAll())
+    .filter((user) => user.userGroups?.includes(name))
+    .map((user) => user.username);
+  expect(latest).toEqual(results[0].status === 'fulfilled' ? ['bob', 'carol'] : ['alice']);
+  await updateUserGroupMembers({ name, members: [], previousMembers: latest }, actor);
+  expect((await mockUserDao.findByUsername('alice'))?.userGroups).toEqual(['ops']);
+  expect((await mockUserDao.findAll()).some((user) => user.userGroups?.includes(name))).toBe(false);
+}
+
+const groupUsers = [
+  { username: 'group-admin', password: 'hash', isAdmin: true },
+  { username: 'alice', password: 'hash', userGroups: ['ops'] },
+  { username: 'bob', password: 'hash' },
+  { username: 'carol', password: 'hash' },
+];
+
+it('saves one group at a time in JSON and rejects stale member lists', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcphub-group-edit-'));
+  mockSettingsPath = path.join(dir, 'settings.json');
+  try {
+    fs.writeFileSync(mockSettingsPath, JSON.stringify({ users: groupUsers, mcpServers: {} }));
+    mockUserDao = new UserDaoImpl();
+    await exerciseMembershipChanges();
+    expect((await new UserDaoImpl().findByUsername('alice'))?.userGroups).toEqual(['ops']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -147,5 +201,11 @@ dbSuite('user-group PostgreSQL storage', () => {
     expect((await servers.findVisibleToUserPaginated('group-test-alice', 1, 10)).total).toBe(1);
     await users.update('group-test-alice', { userGroups: [] });
     expect((await servers.findVisibleToUserPaginated('group-test-alice', 1, 10)).total).toBe(0);
+  });
+
+  it('serializes group edits and preserves unrelated PostgreSQL memberships', async () => {
+    mockUserDao = new UserDaoDbImpl();
+    for (const user of groupUsers) await mockUserDao.create(user);
+    await exerciseMembershipChanges();
   });
 });

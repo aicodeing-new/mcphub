@@ -42,6 +42,12 @@ export interface IUser {
   stagingSalt?: string;
 }
 
+export interface UserGroupMembersUpdate {
+  name: string;
+  members: string[];
+  previousMembers: string[];
+}
+
 export type { SkillsDeliveryMode } from './hostedSkill.js';
 
 // Group interface for server grouping

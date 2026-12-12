@@ -20,6 +20,8 @@ import {
 import DeleteDialog from '@/components/ui/DeleteDialog';
 import { StatusDot } from '@/components/ui/StatusDot';
 
+const userColumns = 'minmax(140px, 1.4fr) minmax(160px, 1.4fr) minmax(130px, 1fr) 125px 90px 175px';
+
 const UsersPage: React.FC = () => {
   const { t } = useTranslation();
   const { auth } = useAuth();
@@ -124,13 +126,14 @@ const UsersPage: React.FC = () => {
         </div>
       ) : (
         <div className="hub-card overflow-x-auto">
-          <div className="min-w-[680px]">
+          <div className="min-w-[920px]">
           <div
             className="hub-row head hub-mono"
-            style={{ gridTemplateColumns: 'minmax(140px, 1.4fr) minmax(160px, 1.3fr) 125px 90px 175px' }}
+            style={{ gridTemplateColumns: userColumns }}
           >
             <div>{t('users.username')}</div>
             <div>{t('users.email')}</div>
+            <div>{t('users.userGroups')}</div>
             <div>{t('users.role')}</div>
             <div>{t('users.status')}</div>
             <div className="text-right">{t('users.actions')}</div>
@@ -142,7 +145,7 @@ const UsersPage: React.FC = () => {
               <div
                 key={user.username}
                 className="hub-row hover"
-                style={{ gridTemplateColumns: 'minmax(140px, 1.4fr) minmax(160px, 1.3fr) 125px 90px 175px' }}
+                style={{ gridTemplateColumns: userColumns }}
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div
@@ -182,6 +185,17 @@ const UsersPage: React.FC = () => {
                   >
                     {user.email || '—'}
                   </span>
+                </div>
+                <div className="flex min-w-0 flex-wrap gap-1">
+                  {user.userGroups?.length ? (
+                    user.userGroups.map((name) => (
+                      <span key={name} className="hub-tag max-w-full" title={name}>
+                        <span className="truncate">{name}</span>
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-[var(--hub-ink-3)]">—</span>
+                  )}
                 </div>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {role ? (

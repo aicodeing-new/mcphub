@@ -116,6 +116,22 @@ export class UserRepository {
       'findAdmins',
     );
   }
+
+  async changeGroupMembers(name: string, added: string[], removed: string[]): Promise<void> {
+    const changed = [...added, ...removed];
+    const result = await this.repository
+      .createQueryBuilder()
+      .update()
+      .set({
+        userGroups: () => `CASE WHEN "username" = ANY(:added)
+          THEN array_append("userGroups", :name)
+          ELSE array_remove("userGroups", :name) END`,
+      })
+      .where('"username" = ANY(:changed)')
+      .setParameters({ name, added, changed })
+      .execute();
+    if (result.affected !== changed.length) throw new Error('User group membership update failed');
+  }
 }
 
 export default UserRepository;

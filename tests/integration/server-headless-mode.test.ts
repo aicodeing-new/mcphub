@@ -116,6 +116,20 @@ describe('AppServer headless web mode', () => {
     expect(response.text).toContain('test ui');
   });
 
+  it.each(['/market/example', '/cloud/example'])(
+    'loads dashboard assets before checking permissions on a direct visit to %s',
+    async (url) => {
+      fs.writeFileSync(
+        path.join(frontendDir, 'index.html'),
+        '<html><head><script src="./assets/app.js"></script></head></html>',
+      );
+      const app = await createApp();
+      const response = await request(app).get(url).expect(200);
+      expect(response.text).toContain('<head><base href="/"><script src="./assets/app.js">');
+      expect(response.text).not.toContain('__OAUTH_CONSENT_CONTEXT__');
+    },
+  );
+
   it('disables the web UI while keeping MCP routes available when DISABLE_WEB=true', async () => {
     process.env.DISABLE_WEB = 'true';
     const app = await createApp();

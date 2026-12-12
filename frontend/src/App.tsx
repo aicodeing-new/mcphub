@@ -14,6 +14,7 @@ import { getBasePath } from './utils/runtime';
 import { getFrontendExtensionRoutes } from './extensions/registry';
 import {
   canManageSkills,
+  canManageUserGroups,
   canManageUsers,
   canViewActivity,
   canViewAudit,
@@ -32,6 +33,7 @@ const CredentialsPage = lazy(() => import('./pages/CredentialsPage'));
 const ServersPage = lazy(() => import('./pages/ServersPage'));
 const GroupsPage = lazy(() => import('./pages/GroupsPage'));
 const UsersPage = lazy(() => import('./pages/UsersPage'));
+const UserGroupsPage = lazy(() => import('./pages/UserGroupsPage'));
 const OAuthApprovalsPage = lazy(() => import('./pages/OAuthApprovalsPage'));
 const PasskeysPage = lazy(() => import('./pages/PasskeysPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
@@ -104,13 +106,12 @@ function App() {
                         <Route element={<ProtectedRoute canAccess={canViewResources} waitForCapabilities={false} />}>
                           <Route path="/resources" element={<ResourcesPage />} />
                         </Route>
-                        <Route element={<ProtectedRoute canAccess={canViewMarket} waitForCapabilities={false} />}>
+                        <Route element={<ProtectedRoute canAccess={canViewMarket} />}>
                           <Route path="/market" element={<MarketPage />} />
                           <Route path="/market/:serverName" element={<MarketPage />} />
+                          <Route path="/cloud" element={<Navigate to="/market" replace />} />
+                          <Route path="/cloud/:serverName" element={<CloudRedirect />} />
                         </Route>
-                        {/* Legacy cloud routes redirect to the local market page */}
-                        <Route path="/cloud" element={<Navigate to="/market" replace />} />
-                        <Route path="/cloud/:serverName" element={<CloudRedirect />} />
                         <Route path="/settings" element={<SettingsPage />} />
 
                         {/* Admin / permission-gated routes */}
@@ -119,6 +120,9 @@ function App() {
                         </Route>
                         <Route element={<ProtectedRoute canAccess={canManageUsers} />}>
                           <Route path="/users" element={<UsersPage />} />
+                        </Route>
+                        <Route element={<ProtectedRoute canAccess={canManageUserGroups} waitForCapabilities={false} />}>
+                          <Route path="/user-groups" element={<UserGroupsPage />} />
                         </Route>
                         <Route element={<ProtectedRoute canAccess={canViewSystemLogs} />}>
                           <Route path="/logs" element={<LogsPage />} />

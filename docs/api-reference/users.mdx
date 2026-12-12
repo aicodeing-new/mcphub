@@ -11,6 +11,7 @@ For OAuth/social accounts created via Better Auth, see `/api/better-auth/*` inst
 <Card title="GET /api/users/:username" href="#get-a-user">Get a single user.</Card>
 <Card title="POST /api/users" href="#create-a-user">Create a user.</Card>
 <Card title="PUT /api/users/:username" href="#update-a-user">Update a user.</Card>
+<Card title="PUT /api/users/groups/members" href="#update-user-group-members">Update user group members.</Card>
 <Card title="DELETE /api/users/:username" href="#delete-a-user">Delete a user.</Card>
 <Card title="GET /api/users-stats" href="#get-user-statistics">Aggregate user counts.</Card>
 
@@ -26,8 +27,8 @@ For OAuth/social accounts created via Better Auth, see `/api/better-auth/*` inst
 {
   "success": true,
   "data": [
-    { "username": "admin", "isAdmin": true, "allowStdioInstall": false },
-    { "username": "alice", "isAdmin": false, "allowStdioInstall": true }
+    { "username": "admin", "isAdmin": true, "allowStdioInstall": false, "userGroups": [] },
+    { "username": "alice", "isAdmin": false, "allowStdioInstall": true, "userGroups": ["readers"] }
   ]
 }
 ```
@@ -77,7 +78,7 @@ Returns `404` if the user does not exist.
 - Returns `201` with the new user (password stripped) on success.
 
 <Note>
-  The user model does not have per-user `servers` or `groups` lists. Server access is governed by each server's `owner`, `visibility`, and `sharedWithUsers` fields. See [Authentication & Security](/features/authentication) and [MCP Settings](/configuration/mcp-settings).
+  Assign `userGroups` after creating the account. Server access depends on the server's `owner`, `visibility`, `sharedWithUsers` and `sharedWithUserGroups` fields. See [Authentication & Security](/features/authentication) and [MCP Settings](/configuration/mcp-settings).
 </Note>
 
 ---
@@ -108,6 +109,22 @@ Returns `404` if the user does not exist.
 <Warning>
   Username is the primary key — to rename a user, delete and recreate them. Other profile fields (email, display name, etc.) are not currently supported on the local user model.
 </Warning>
+
+---
+
+### Update User Group Members
+
+Administrators can use `PUT /api/users/groups/members` to set the members of one case-sensitive user group. Read `GET /api/users` first and include the usernames currently assigned to that group in `previousMembers`. Send an empty previous list to create a group. Set `members` to an empty list to remove all members. Other memberships are preserved.
+
+```json
+{
+  "name": "readers",
+  "previousMembers": ["alice"],
+  "members": ["alice", "bob"]
+}
+```
+
+A successful request returns `{"success": true}`. If the membership list has changed or an account is missing, the server returns `409`. Reload the users and review the new list before retrying.
 
 ---
 

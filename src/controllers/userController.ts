@@ -1,5 +1,6 @@
 import { deleteCredentialBindings } from '../services/credentialBindingService.js';
 import { Request, Response } from 'express';
+import { z } from 'zod';
 import { ApiResponse } from '../types/index.js';
 import {
   getAllUsers,
@@ -7,6 +8,7 @@ import {
   getUserByUsername,
   createNewUser,
   updateUser,
+  updateUserGroupMembers,
   deleteUser,
   getUserCount,
   getAdminCount,
@@ -47,6 +49,47 @@ export const getUsers = async (req: Request, res: Response): Promise<void> => {
       success: false,
       message: 'Failed to get users information',
     });
+  }
+};
+
+const memberNames = z.array(z.string().min(1));
+const groupMembersSchema = z.object({
+  name: z.string().trim().min(1),
+  members: memberNames,
+  previousMembers: memberNames,
+});
+
+export const updateGroupMembers = async (req: Request, res: Response): Promise<void> => {
+  if (!(await requireAdmin(req, res))) return;
+  const input = groupMembersSchema.safeParse(req.body);
+  if (!input.success) {
+    res.status(400).json({ success: false, message: 'Expected a group name and both member lists' });
+    return;
+  }
+  try {
+    const { user } = req as Request & { user: RequestPrincipal };
+    const { added, removed } = await updateUserGroupMembers(input.data, user);
+    for (const [action, usernames] of [
+      ['user.group.add', added],
+      ['user.group.remove', removed],
+    ] as const) {
+      for (const username of usernames) {
+        await recordAuditEvent(req, {
+          action,
+          targetType: 'user',
+          targetId: username,
+          changedFields: ['userGroups'],
+          detail: { groupName: input.data.name },
+        });
+      }
+    }
+    res.json({ success: true });
+  } catch (error) {
+    if (error instanceof UserAdminConflict) {
+      res.status(409).json({ success: false, error: 'membership-conflict', message: error.message });
+      return;
+    }
+    res.status(500).json({ success: false, message: 'Failed to update group members' });
   }
 };
 

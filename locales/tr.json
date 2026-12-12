@@ -1617,6 +1617,20 @@
     "importFailed": "Gruplar içe aktarılamadı",
     "partialSuccess": "{{total}} gruptan {{count}} tanesi başarıyla içe aktarıldı. Bazı gruplar başarısız oldu:"
   },
+  "userGroups": {
+    "description": "Sunucuları, MCP gruplarını ve becerileri ekiplerle paylaşın.",
+    "name": "Kullanıcı grubu adı",
+    "members": "Üyeler",
+    "create": "Yeni kullanıcı grubu",
+    "manage": "Üyeleri yönet",
+    "empty": "Henüz kullanıcı grubu yok",
+    "nameHint": "Adlar büyük/küçük harfe duyarlıdır ve virgül içeremez. En az bir üye seçin.",
+    "duplicate": "Bu grup zaten var. Üyeleri listeden yönetin.",
+    "search": "Kullanıcı adı veya e-posta ile ara",
+    "clearHint": "Tüm üyeleri kaldırdığınızda grup listeden kaybolur. Aynı adı tekrar kullanırsanız mevcut paylaşımlar geri gelir.",
+    "conflict": "Üye listesi değişti. Sayfayı yenileyip tekrar deneyin.",
+    "saveError": "Üyeler kaydedilemedi. Tekrar deneyin."
+  },
   "users": {
     "status": "Durum",
     "active": "Etkin",

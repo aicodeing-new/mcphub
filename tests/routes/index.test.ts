@@ -71,6 +71,7 @@ jest.mock('../../src/controllers/userController.js', () => ({
   getUsers: routeHandler,
   getUser: routeHandler,
   createUser: routeHandler,
+  updateGroupMembers: routeHandler,
   updateExistingUser: routeHandler,
   deleteExistingUser: routeHandler,
   getUserStats: routeHandler,

@@ -35,6 +35,8 @@ export const canManageUsers = (
 ): boolean =>
   Boolean(user?.isAdmin) || canPerform(PERMISSIONS.USERS_MANAGE, capabilities ?? null);
 
+export const canManageUserGroups = (user: NavigationUser): boolean => Boolean(user?.isAdmin);
+
 /**
  * Directory entries every authenticated caller could open before the capability
  * report existed. An absent report — still loading, or a failed fetch — keeps
@@ -59,7 +61,9 @@ export const canViewGroups = (user: NavigationUser, capabilities?: CapabilityMap
 export const canViewMarket = (user: NavigationUser, capabilities?: CapabilityMap | null): boolean =>
   Boolean(user) &&
   (Boolean(user?.isAdmin) ||
-    anyCapability(capabilities, ['market.read', 'cloud.read', 'registry.read']));
+    ['market.read', 'cloud.read', 'registry.read'].some((action) =>
+      canPerform(action, capabilities ?? null),
+    ));
 
 export const canViewPrompts = (user: NavigationUser, capabilities?: CapabilityMap | null): boolean =>
   Boolean(user) && (Boolean(user?.isAdmin) || anyCapability(capabilities, ['prompt.list']));

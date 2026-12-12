@@ -1622,6 +1622,20 @@
     "importFailed": "导入分组失败",
     "partialSuccess": "成功导入 {{count}} / {{total}} 个分组。部分分组失败："
   },
+  "userGroups": {
+    "description": "按用户组共享服务器、MCP 分组和技能。",
+    "name": "用户组名称",
+    "members": "成员",
+    "create": "新建用户组",
+    "manage": "管理成员",
+    "empty": "暂无用户组",
+    "nameHint": "名称区分大小写，请勿使用英文逗号。至少选择一名成员。",
+    "duplicate": "该用户组已存在，请在列表中管理成员。",
+    "search": "搜索用户名或邮箱",
+    "clearHint": "移除全部成员后，该组将从列表中消失。重新使用这个组名会恢复已有的共享授权。",
+    "conflict": "成员名单已变更，请刷新后重试。",
+    "saveError": "保存用户组成员失败，请重试。"
+  },
   "users": {
     "status": "状态",
     "active": "正常",
