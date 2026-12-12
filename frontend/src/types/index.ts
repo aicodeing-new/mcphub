@@ -642,6 +642,7 @@ export interface BearerKey {
   id: string;
   name: string;
   token: string;
+  revealable?: boolean; // Owner session only. False until the first authorized use.
   enabled: boolean;
   kind?: BearerKeyKind;
   owner?: string;
@@ -654,7 +655,7 @@ export interface BearerKey {
   lastUsedAt?: string | null;
 }
 
-export interface BearerKeyWritePayload extends Partial<Omit<BearerKey, 'id' | 'token' | 'lastUsedAt'>> {
+export interface BearerKeyWritePayload extends Partial<Omit<BearerKey, 'id' | 'token' | 'lastUsedAt' | 'revealable'>> {
   expiresInDays?: number | null;
 }
 

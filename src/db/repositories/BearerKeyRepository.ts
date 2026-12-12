@@ -104,14 +104,43 @@ export class BearerKeyRepository {
    * Create a new bearer key
    */
   async create(
-    data: Omit<BearerKey, 'id' | 'createdAt' | 'updatedAt' | 'token'> & { token?: string },
+    data: Omit<BearerKey, 'id' | 'createdAt' | 'updatedAt' | 'token'> & {
+      token?: string;
+      tokenCiphertext?: string;
+    },
   ): Promise<BearerKey> {
     return this.withRetry(async () => {
       // Either a raw token (hashed here) or an already hashed tokenHash/tokenPrefix pair
-      const { token, ...rest } = data;
-      const entity = this.repository.create({ ...rest, ...(token ? toStoredToken(token) : {}) });
+      const { token, tokenCiphertext, ...rest } = data;
+      const entity = this.repository.create({
+        ...rest,
+        ...(token ? toStoredToken(token) : {}),
+        ...(tokenCiphertext && rest.kind === 'user' && (token || rest.tokenHash)
+          ? { token: tokenCiphertext }
+          : {}),
+      });
       return await this.repository.save(entity);
     }, 'create');
+  }
+
+  // Compare and set so a concurrent reset, deletion or another replica's write wins.
+  async storePersonalCiphertext(
+    id: string,
+    owner: string,
+    tokenHash: string,
+    ciphertext: string,
+  ): Promise<void> {
+    // Even an UPDATE matching zero rows fires the statement-level replica
+    // revision trigger. Skip it entirely when a competing request won.
+    await this.repository.manager.transaction(async (manager) => {
+      const repository = manager.getRepository(BearerKey);
+      const pending = await repository.findOne({
+        select: { id: true },
+        where: { id, kind: 'user', owner, enabled: true, tokenHash, token: IsNull() },
+        lock: { mode: 'pessimistic_write', onLocked: 'skip_locked' },
+      });
+      if (pending) await repository.update({ id }, { token: ciphertext });
+    });
   }
 
   /**
@@ -122,12 +151,10 @@ export class BearerKeyRepository {
     updates: Partial<Omit<BearerKey, 'id' | 'createdAt' | 'updatedAt'>>,
   ): Promise<BearerKey | null> {
     return this.withRetry(async () => {
-      const existing = await this.findById(id);
-      if (!existing) {
-        return null;
-      }
-      const merged = this.repository.merge(existing, updates);
-      return await this.repository.save(merged);
+      // A metadata edit must not write a stale hash or ciphertext back over a
+      // concurrent reset or recreate a key after deletion.
+      const result = await this.repository.update({ id }, updates);
+      return result.affected ? this.findById(id) : null;
     }, 'update');
   }
 

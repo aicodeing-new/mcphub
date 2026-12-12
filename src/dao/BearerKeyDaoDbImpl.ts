@@ -36,7 +36,10 @@ export class BearerKeyDaoDbImpl implements BearerKeyDao {
     return {
       id: entity.id,
       name: entity.name,
-      token: entity.token ?? undefined,
+      token: entity.tokenHash ? undefined : (entity.token ?? undefined),
+      ...(entity.tokenHash && entity.token && entity.kind === 'user'
+        ? { tokenCiphertext: entity.token }
+        : {}),
       tokenHash: entity.tokenHash ?? undefined,
       tokenPrefix: entity.tokenPrefix ?? undefined,
       enabled: entity.enabled,
@@ -86,6 +89,7 @@ export class BearerKeyDaoDbImpl implements BearerKeyDao {
     const entity = await this.repository.create({
       name: data.name,
       token: data.token as string,
+      tokenCiphertext: data.tokenCiphertext,
       tokenHash: data.tokenHash,
       tokenPrefix: data.tokenPrefix,
       enabled: data.enabled,
@@ -98,7 +102,7 @@ export class BearerKeyDaoDbImpl implements BearerKeyDao {
       excludedServers: data.excludedServers ?? [],
       ...(normalizedExpiresAt !== undefined ? { expiresAt: new Date(normalizedExpiresAt) } : {}),
     } as any);
-    // The raw token is returned here only, so the caller can show it once.
+    // The creation response includes the generated token.
     return { ...this.toModel(entity as any), token: data.token };
   }
 
@@ -126,7 +130,11 @@ export class BearerKeyDaoDbImpl implements BearerKeyDao {
     const entity = await this.repository.update(id, {
       name: data.name,
       ...(data.tokenHash !== undefined
-        ? { token: null, tokenHash: data.tokenHash, tokenPrefix: data.tokenPrefix }
+        ? {
+            token: data.tokenCiphertext ?? null,
+            tokenHash: data.tokenHash,
+            tokenPrefix: data.tokenPrefix,
+          }
         : {}),
       enabled: data.enabled,
       kind: data.kind,
@@ -145,6 +153,15 @@ export class BearerKeyDaoDbImpl implements BearerKeyDao {
 
   async delete(id: string): Promise<boolean> {
     return await this.repository.delete(id);
+  }
+
+  async storePersonalCiphertext(
+    id: string,
+    owner: string,
+    tokenHash: string,
+    ciphertext: string,
+  ): Promise<void> {
+    return this.repository.storePersonalCiphertext(id, owner, tokenHash, ciphertext);
   }
 
   async deleteByOwner(owner: string): Promise<number> {

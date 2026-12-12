@@ -43,6 +43,7 @@ import type { AuthMethod, AuthorizationRouteKind, VerifiedActor } from './author
 import { bearerKeyMatches } from '../utils/bearerKeyToken.js';
 import { isBearerKeyExpired } from '../utils/bearerKeyExpiry.js';
 import { scheduleBearerKeyUsage } from '../utils/bearerKeyUsage.js';
+import { sealPersonalKey } from '../utils/personalKeySecret.js';
 import {
   getBearerAuthHeaderValue,
   getBearerTokenFromHeaders,
@@ -566,6 +567,20 @@ const attachAllowedServerNames = (
   return { ...result, allowedServerNames: [...key.allowedServers] };
 };
 
+// Only run after token, active owner and requested scope have all been verified.
+// A missing encryption key or a persistence failure must never interrupt MCP use.
+const recordAuthorizedKey = async (key: BearerKey, token: string): Promise<void> => {
+  scheduleBearerKeyUsage(key.id);
+  if (key.kind !== 'user' || !key.owner || !key.tokenHash || key.tokenCiphertext) return;
+  try {
+    const ciphertext = sealPersonalKey(key, token);
+    if (!ciphertext) return;
+    await getBearerKeyDao().storePersonalCiphertext(key.id, key.owner, key.tokenHash, ciphertext);
+  } catch {
+    logger.warn('Could not save the encrypted personal key', { keyId: key.id });
+  }
+};
+
 const resolveUserLevelKeyUser = async (req: Request, key: BearerKey): Promise<BearerAuthResult> => {
   if (key.kind !== 'user') {
     return {
@@ -773,7 +788,7 @@ export const validateBearerAuth = async (
         userKeyResult.user,
       );
       if (allowed) {
-        scheduleBearerKeyUsage(matchingKey.id);
+        await recordAuthorizedKey(matchingKey, token);
         logger.log(
           `Bearer key recognized (auth disabled): id=${matchingKey.id}, name=${matchingKey.name}, accessType=${matchingKey.accessType}`,
         );
@@ -855,7 +870,7 @@ export const validateBearerAuth = async (
       return { valid: false, reason: 'invalid' };
     }
 
-    scheduleBearerKeyUsage(matchingKey.id);
+    await recordAuthorizedKey(matchingKey, token);
     logger.log(
       `Bearer key authenticated: id=${matchingKey.id}, name=${matchingKey.name}, accessType=${matchingKey.accessType}`,
     );

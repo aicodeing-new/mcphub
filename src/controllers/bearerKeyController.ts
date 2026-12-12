@@ -4,6 +4,11 @@ import { ApiResponse, BearerKey, BearerKeyAccessType, BearerKeyKind } from '../t
 import { getBearerKeyDao, getGroupDao, getUserDao } from '../dao/index.js';
 import { logger } from '../utils/logger.js';
 import { maskBearerKey, toStoredToken } from '../utils/bearerKeyToken.js';
+import {
+  personalKeyEncryptionEnabled,
+  sealPersonalKey,
+  unsealPersonalKey,
+} from '../utils/personalKeySecret.js';
 import { parseBearerKeyExpiryInput } from '../utils/bearerKeyExpiry.js';
 import { recordAuditEvent } from '../services/auditService.js';
 import {
@@ -57,16 +62,34 @@ const validateExcludedScope = (
 type AuthenticatedUser = {
   username?: string;
   isAdmin?: boolean;
+  credentialEligible?: boolean;
 };
 
 const getAuthenticatedUser = (req: Request): AuthenticatedUser | undefined =>
   (req as any).user as AuthenticatedUser | undefined;
 
-const sanitizeKey = ({ tokenHash, tokenPrefix, ...key }: BearerKey): BearerKey => ({
-  ...key,
-  kind: key.kind ?? 'system',
-  token: maskBearerKey({ token: key.token, tokenPrefix }),
-});
+// Management privileges do not confer access to somebody else's original token.
+const isOwnerSession = (req: Request, key: BearerKey): boolean => {
+  const user = getAuthenticatedUser(req);
+  const via = (req as Request & { authVia?: string }).authVia;
+  return Boolean(
+    user?.username && user.credentialEligible !== false &&
+    (via === 'sso' || (via === 'jwt' && req.header('x-auth-token'))) &&
+    key.kind === 'user' && key.owner === user.username,
+  );
+};
+
+const sanitizeKey = (req: Request, original: BearerKey) => {
+  const { tokenHash: _hash, tokenPrefix: _prefix, tokenCiphertext, ...key } = original;
+  return {
+    ...key,
+    kind: key.kind ?? 'system',
+    token: maskBearerKey(original),
+    ...(isOwnerSession(req, original) && personalKeyEncryptionEnabled()
+      ? { revealable: Boolean(tokenCiphertext) }
+      : {}),
+  };
+};
 
 const canManageKey = (user: AuthenticatedUser | undefined, key: BearerKey): boolean =>
   Boolean(user?.isAdmin || (user?.username && key.kind === 'user' && key.owner === user.username));
@@ -208,12 +231,36 @@ export const getBearerKeys = async (req: Request, res: Response): Promise<void> 
     const keys = user.isAdmin ? await dao.findAll() : await dao.findByOwner(user.username);
     const response: ApiResponse = {
       success: true,
-      data: keys.map(sanitizeKey),
+      data: keys.map((key) => sanitizeKey(req, key)),
     };
     res.json(response);
   } catch (error) {
     logger.error('Failed to get bearer keys:', error);
     res.status(500).json({ success: false, message: 'Failed to get bearer keys' });
+  }
+};
+
+export const revealPersonalKey = async (req: Request, res: Response): Promise<void> => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const key = await getBearerKeyDao().findById(req.params.id);
+    if (!key || !isOwnerSession(req, key)) {
+      res.status(403).json({ success: false, message: 'Forbidden' });
+      return;
+    }
+    if (!key.tokenCiphertext) {
+      res.status(409).json({ success: false, error: 'key-not-saved' });
+      return;
+    }
+    const token = unsealPersonalKey(key);
+    await recordAuditEvent(req, {
+      action: 'key.reveal',
+      targetType: 'bearer_key',
+      targetId: key.id,
+    });
+    res.json({ success: true, data: { token } } satisfies ApiResponse);
+  } catch {
+    res.status(503).json({ success: false, message: 'Unable to retrieve personal key' });
   }
 };
 
@@ -297,9 +344,11 @@ export const createBearerKey = async (req: Request, res: Response): Promise<void
       return;
     }
 
+    const token = `mcphub_${randomBytes(32).toString('hex')}`;
     const key = await getBearerKeyDao().create({
       name: name.trim(),
-      token: `mcphub_${randomBytes(32).toString('hex')}`,
+      token,
+      tokenCiphertext: sealPersonalKey({ kind, owner: resolvedOwner }, token),
       enabled: enabled ?? true,
       kind,
       owner: resolvedOwner,
@@ -326,11 +375,11 @@ export const createBearerKey = async (req: Request, res: Response): Promise<void
       },
     });
 
-    const { tokenHash: _hash, ...created } = key;
+    res.setHeader('Cache-Control', 'no-store');
     res.status(201).json({
       success: true,
-      data: created,
-      message: 'Bearer key created. The token is only shown once.',
+      data: { ...sanitizeKey(req, key), token },
+      message: 'Bearer key created.',
     } satisfies ApiResponse);
   } catch (error) {
     logger.error('Failed to create bearer key:', error);
@@ -451,7 +500,7 @@ export const updateBearerKey = async (req: Request, res: Response): Promise<void
         accessType: updated?.accessType ?? existing.accessType,
       },
     });
-    res.json({ success: true, data: sanitizeKey(updated!) } satisfies ApiResponse);
+    res.json({ success: true, data: sanitizeKey(req, updated!) } satisfies ApiResponse);
   } catch (error) {
     logger.error('Failed to update bearer key:', error);
     res.status(500).json({ success: false, message: 'Failed to update bearer key' });
@@ -484,6 +533,7 @@ export const resetBearerKey = async (req: Request, res: Response): Promise<void>
     const token = `mcphub_${randomBytes(32).toString('hex')}`;
     const updated = await dao.update(id, {
       ...toStoredToken(token),
+      tokenCiphertext: sealPersonalKey(existing, token),
       token: undefined,
       ...(expiryResult.specified ? { expiresAt: expiryResult.expiresAt } : {}),
     });
@@ -502,7 +552,7 @@ export const resetBearerKey = async (req: Request, res: Response): Promise<void>
       },
     });
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ success: true, data: { ...sanitizeKey(updated), token } } satisfies ApiResponse);
+    res.json({ success: true, data: { ...sanitizeKey(req, updated), token } } satisfies ApiResponse);
   } catch (error) {
     logger.error('Failed to reset bearer key:', error);
     res.status(500).json({ success: false, message: 'Failed to reset bearer key' });

@@ -2,6 +2,7 @@ jest.mock('openid-client', () => ({}));
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { jest } from '@jest/globals';
 import { clearSettingsCache } from '../../src/config/index.js';
@@ -11,6 +12,8 @@ import { auth } from '../../src/middlewares/auth.js';
 import { validateBearerAuth } from '../../src/services/sseService.js';
 import {
   createBearerKey,
+  getBearerKeys,
+  revealPersonalKey,
   resetBearerKey,
   updateBearerKey,
 } from '../../src/controllers/bearerKeyController.js';
@@ -73,6 +76,7 @@ describe('Bearer key expiry and isolated lastUsedAt (file mode)', () => {
   const origSettingPath = process.env.MCPHUB_SETTING_PATH;
   const origUseDb = process.env.USE_DB;
   const origDbUrl = process.env.DB_URL;
+  const originalEncryptionKey = process.env.MCPHUB_CREDENTIAL_ENCRYPTION_KEY;
 
   const writeSettings = (overrides: Record<string, unknown> = {}) => {
     const base = {
@@ -130,7 +134,106 @@ describe('Bearer key expiry and isolated lastUsedAt (file mode)', () => {
     else process.env.USE_DB = origUseDb;
     if (origDbUrl === undefined) delete process.env.DB_URL;
     else process.env.DB_URL = origDbUrl;
+    if (originalEncryptionKey === undefined) delete process.env.MCPHUB_CREDENTIAL_ENCRYPTION_KEY;
+    else process.env.MCPHUB_CREDENTIAL_ENCRYPTION_KEY = originalEncryptionKey;
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('allows an interactive owner to reveal only the current personal key', async () => {
+    process.env.MCPHUB_CREDENTIAL_ENCRYPTION_KEY = randomBytes(32).toString('base64');
+    const owner = { username: 'admin', isAdmin: true };
+    const session = { user: owner, authVia: 'sso' };
+    const create = makeRes();
+    await createBearerKey(makeReq({
+      ...session,
+      body: { name: 'personal', kind: 'user', owner: owner.username },
+    }), create);
+    const { id, token } = create.body.data;
+    expect(create.headers['cache-control']).toBe('no-store');
+    expect(create.body.data.revealable).toBe(true);
+    expect(create.body.data).not.toHaveProperty('tokenCiphertext');
+    const stored = JSON.parse(fs.readFileSync(settingsPath, 'utf8')).bearerKeys[0];
+    expect(stored.tokenCiphertext).toMatch(/^sealed:v1:/);
+    expect(JSON.stringify(stored)).not.toContain(token);
+    const list = makeRes();
+    await getBearerKeys(makeReq(session), list);
+    expect(JSON.stringify(list.body)).not.toContain(token);
+    expect(JSON.stringify(list.body)).not.toContain(stored.tokenCiphertext);
+    expect(JSON.stringify(list.body)).not.toContain(stored.tokenHash);
+
+    const reveal = async (overrides: Record<string, unknown> = {}) => {
+      const res = makeRes();
+      await revealPersonalKey(makeReq({ ...session, params: { id }, ...overrides }), res);
+      expect(res.headers['cache-control']).toBe('no-store');
+      return res;
+    };
+    for (const overrides of [
+      { user: { username: 'other', isAdmin: true } },
+      { user: { username: 'other' } },
+      { authVia: 'skip-auth' },
+      { authVia: 'bearer' },
+      { authVia: 'forward-auth' },
+      { authVia: 'jwt', query: { token: 'url-session' } },
+      { user: { ...owner, credentialEligible: false } },
+    ]) {
+      const result = await reveal(overrides);
+      expect(result.statusCode).toBe(403);
+      expect(result.body.data).toBeUndefined();
+    }
+    expect((await reveal()).body.data).toEqual({ token });
+    expect((await reveal({ authVia: 'jwt', headers: { 'x-auth-token': 'session' } })).body.data)
+      .toEqual({ token });
+    const rotated = makeRes();
+    await resetBearerKey(makeReq({ ...session, params: { id } }), rotated);
+    expect(rotated.body.data.token).not.toBe(token);
+    expect((await reveal()).body.data.token).toBe(rotated.body.data.token);
+    expect(fs.readFileSync(settingsPath, 'utf8')).not.toContain(stored.tokenCiphertext);
+    process.env.MCPHUB_CREDENTIAL_ENCRYPTION_KEY = randomBytes(32).toString('base64');
+    expect((await reveal()).statusCode).toBe(503);
+    await new BearerKeyDaoImpl().delete(id);
+    expect((await reveal()).body.data).toBeUndefined();
+  });
+
+  it('backfills a legacy personal key only after successful MCP authorization', async () => {
+    process.env.MCPHUB_CREDENTIAL_ENCRYPTION_KEY = randomBytes(32).toString('base64');
+    const dao = new BearerKeyDaoImpl();
+    const token = 'mcphub_' + randomBytes(32).toString('hex');
+    const data = {
+      name: 'old', enabled: true, owner: 'admin', kind: 'user' as const,
+      accessType: 'all' as const, token,
+    };
+    const key = await dao.create(data);
+    const session = makeReq({ user: { username: 'admin' }, authVia: 'sso', params: { id: key.id } });
+    const pending = makeRes();
+    await revealPersonalKey(session, pending);
+    expect(pending.statusCode).toBe(409);
+    const authenticate = (value: string, user: string) =>
+      validateBearerAuth(makeReq({ params: { user }, headers: { authorization: 'Bearer ' + value } }));
+    expect((await authenticate(token, 'wrong-user')).valid).toBe(false);
+    expect((await authenticate(token + 'bad', 'admin')).valid).toBe(false);
+    expect((await dao.findById(key.id))?.tokenCiphertext).toBeUndefined();
+    expect((await authenticate(token, 'admin')).valid).toBe(true);
+    const saved = (await dao.findById(key.id))!;
+    expect(saved.tokenHash).toBe(key.tokenHash);
+    expect(saved.tokenCiphertext).toMatch(/^sealed:v1:/);
+    expect((await authenticate(token, 'admin')).valid).toBe(true);
+    expect((await dao.findById(key.id))?.tokenCiphertext).toBe(saved.tokenCiphertext);
+    const available = makeRes();
+    await revealPersonalKey(session, available);
+    expect(available.body.data).toEqual({ token });
+    expect(fs.readFileSync(settingsPath, 'utf8')).not.toContain(token);
+    const system = makeRes();
+    await createBearerKey(makeReq({
+      user: { username: 'admin', isAdmin: true },
+      body: { name: 'system', accessType: 'all' },
+    }), system);
+    expect((await authenticate(system.body.data.token, 'admin')).valid).toBe(true);
+    expect((await dao.findById(system.body.data.id))?.tokenCiphertext).toBeUndefined();
+    const blocked = makeRes();
+    await revealPersonalKey(makeReq({
+      user: { username: 'admin', isAdmin: true }, authVia: 'sso', params: { id: system.body.data.id },
+    }), blocked);
+    expect(blocked.statusCode).toBe(403);
   });
 
   it('enforces 1-day expiry boundary with fake timers on Dashboard API, MCP, and OpenAPI', async () => {

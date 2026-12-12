@@ -45,6 +45,7 @@ const makeReq = (overrides: Record<string, unknown> = {}) =>
 
 const makeRes = () => {
   const res = {
+    setHeader: jest.fn(),
     json: jest.fn().mockReturnThis(),
     status: jest.fn().mockReturnThis(),
   };

@@ -212,6 +212,7 @@ jest.mock('../../src/controllers/bearerKeyController.js', () => ({
   getBearerKeys: routeHandler,
   getPersonalBearerKeyServerOptions: routeHandler,
   createBearerKey: routeHandler,
+  revealPersonalKey: routeHandler,
   updateBearerKey: routeHandler,
   resetBearerKey: routeHandler,
   deleteBearerKey: routeHandler,

@@ -52,6 +52,9 @@ export interface BearerKeyDao {
    * Never recreates deleted keys or overwrites concurrent key configuration edits.
    */
   recordLastUsed(id: string, usedAt: Date): Promise<boolean>;
+  storePersonalCiphertext(
+    id: string, owner: string, tokenHash: string, ciphertext: string,
+  ): Promise<void>;
   /**
    * Replace raw tokens still stored (keys created before hashing) with their hash and prefix.
    * Returns the number of keys hashed.
@@ -258,7 +261,7 @@ export class BearerKeyDaoImpl extends JsonFileBaseDao implements BearerKeyDao {
     };
     keys.push(stored);
     await this.saveKeys(keys);
-    // The raw token is returned here only, so the caller can show it once.
+    // The creation response includes the generated token.
     return { ...stored, token };
   }
 
@@ -282,6 +285,19 @@ export class BearerKeyDaoImpl extends JsonFileBaseDao implements BearerKeyDao {
       await this.saveSettings(settings);
     }
     return count;
+  }
+
+  async storePersonalCiphertext(
+    id: string, owner: string, tokenHash: string, ciphertext: string,
+  ): Promise<void> {
+    await withSerializedFileOp(getSettingsPath(), async () => {
+      const settings = this.loadSettingsSync(true);
+      const key = settings.bearerKeys?.find((item) => item.id === id);
+      if (!key?.enabled || key.kind !== 'user' || key.owner !== owner ||
+          key.tokenHash !== tokenHash || key.tokenCiphertext) return;
+      key.tokenCiphertext = ciphertext;
+      this.saveSettingsSync(settings);
+    });
   }
 
   async update(id: string, data: Partial<Omit<BearerKey, 'id'>>): Promise<BearerKey | null> {

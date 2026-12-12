@@ -552,11 +552,13 @@ export const getAllSettings = async (req: Request, res: Response): Promise<void>
       userConfigs,
       oauthClients,
       oauthTokens,
-      bearerKeys: bearerKeys.map(({ tokenHash, tokenPrefix, ...key }) => ({
-        ...key,
-        kind: key.kind ?? 'system',
-        token: maskBearerKey({ token: key.token, tokenPrefix }),
-      })),
+      bearerKeys: bearerKeys.map(
+        ({ tokenHash, tokenPrefix, tokenCiphertext: _ciphertext, ...key }) => ({
+          ...key,
+          kind: key.kind ?? 'system',
+          token: maskBearerKey({ token: key.token, tokenPrefix }),
+        }),
+      ),
     };
 
     const response: ApiResponse = {

@@ -78,6 +78,7 @@ const SENSITIVE_FIELD_CONTAINERS = new Set([
   'clientSecret',
   'token',
   'tokenHash',
+  'tokenCiphertext',
   'secret',
 ]);
 

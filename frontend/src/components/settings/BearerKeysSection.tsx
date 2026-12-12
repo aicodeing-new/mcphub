@@ -18,6 +18,7 @@ import { Switch } from '@/components/ui/ToggleGroup';
 import { MultiSelect } from '@/components/ui/MultiSelect';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import ResetBearerKeyDialog from '@/components/ResetBearerKeyDialog';
+import PersonalKeyActions from '@/components/PersonalKeyActions';
 import { useToast } from '@/contexts/ToastContext';
 import { useRuntimeSettings, useSettingsActions } from '@/hooks/useSettingsData';
 import { useSettingsDraft } from '@/hooks/useSettingsDraft';
@@ -328,7 +329,15 @@ const BearerKeyRow: React.FC<BearerKeyRowProps> = ({
           {keyData.name}
         </td>
         <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[var(--hub-ink-2)]">
-          {keyData.token}
+          <div className="flex items-center gap-1">
+            {keyData.token}
+            {keyData.revealable !== undefined && <PersonalKeyActions keyData={keyData} />}
+          </div>
+          {keyData.revealable === false && (
+            <div className="max-w-52 whitespace-normal font-sans text-[11px] text-[var(--hub-ink-3)]">
+              {t('settings.personalKeyPending')}
+            </div>
+          )}
         </td>
         <td className="whitespace-nowrap px-4 py-3 text-xs" title={expiryTooltip}>
           <div className="flex flex-col items-start gap-1">
@@ -682,8 +691,20 @@ export const BearerKeysSection: React.FC<BearerKeysSectionProps> = ({
   const [editingKeyIds, setEditingKeyIds] = useState<Set<string>>(() => new Set());
   const [keyToReset, setKeyToReset] = useState<BearerKey | null>(null);
   const [keyToDelete, setKeyToDelete] = useState<BearerKey | null>(null);
-  const [createdBearerToken, setCreatedBearerToken] = useState('');
+  const [createdKey, setCreatedKey] = useState<BearerKey | null>(null);
   const [copiedNewToken, setCopiedNewToken] = useState(false);
+  useEffect(() => {
+    if (!createdKey?.revealable) return;
+    const timer = window.setTimeout(() => setCreatedKey(null), 30000);
+    const hide = () => {
+      if (document.hidden) setCreatedKey(null);
+    };
+    document.addEventListener('visibilitychange', hide);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', hide);
+    };
+  }, [createdKey]);
   const [bearerKeyScopeFilter, setBearerKeyScopeFilter] =
     useState<BearerKeyScopeFilterValue>('all');
   const [sortBy, setSortBy] = useState<BearerKeySortField>('none');
@@ -952,7 +973,7 @@ export const BearerKeysSection: React.FC<BearerKeysSectionProps> = ({
     } as BearerKeyWritePayload & Pick<BearerKey, 'name'>);
 
     if (!created) return;
-    setCreatedBearerToken(created.token);
+    setCreatedKey(created);
     setCopiedNewToken(false);
     setNewBearerKey({
       name: '',
@@ -1001,6 +1022,7 @@ export const BearerKeysSection: React.FC<BearerKeysSectionProps> = ({
     if (!keyToDelete) return;
     const id = keyToDelete.id;
     setKeyToDelete(null);
+    if (createdKey?.id === id) setCreatedKey(null);
     await deleteBearerKey(id);
     await refreshBearerKeys();
   };
@@ -1587,18 +1609,17 @@ export const BearerKeysSection: React.FC<BearerKeysSectionProps> = ({
           </div>
         )}
 
-        {createdBearerToken && (
+        {createdKey && (
           <SettingsAlert variant="warning">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-medium">
-                {t('settings.bearerKeyShownOnce') ||
-                  'Copy this token now. It will not be shown again.'}
+                {t(createdKey.revealable ? 'settings.personalKeySaved' : 'settings.bearerKeyShownOnce')}
               </span>
               <button
                 type="button"
                 className="hub-btn sm"
                 onClick={async () => {
-                  const ok = await copyText(createdBearerToken);
+                  const ok = await copyText(createdKey.token);
                   setCopiedNewToken(ok);
                   showToast(
                     ok ? t('common.copySuccess') || 'Copied' : t('common.copyFailed'),
@@ -1609,9 +1630,12 @@ export const BearerKeysSection: React.FC<BearerKeysSectionProps> = ({
                 {copiedNewToken ? <Check size={12} /> : <Copy size={12} />}
                 {copiedNewToken ? t('common.copied') : t('common.copy')}
               </button>
+              <button type="button" className="hub-icon-btn sm" aria-label={t('common.close')} onClick={() => setCreatedKey(null)}>
+                <X size={14} />
+              </button>
             </div>
             <div className="hub-mono mt-2 break-all rounded border border-amber-300/60 bg-[var(--hub-surface)] px-2.5 py-1.5 text-xs text-[var(--hub-ink)]">
-              {createdBearerToken}
+              {createdKey.token}
             </div>
           </SettingsAlert>
         )}
@@ -1622,7 +1646,7 @@ export const BearerKeysSection: React.FC<BearerKeysSectionProps> = ({
           keyData={keyToReset}
           onClose={() => setKeyToReset(null)}
           onReset={async () => {
-            setCreatedBearerToken('');
+            setCreatedKey(null);
             await refreshBearerKeys();
           }}
         />

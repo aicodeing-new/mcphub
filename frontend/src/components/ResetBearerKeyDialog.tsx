@@ -22,6 +22,7 @@ export default function ResetBearerKeyDialog({ keyData, onClose, onReset }: Prop
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
   const [token, setToken] = useState('');
+  const [revealable, setRevealable] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const [expiryMode, setExpiryMode] = useState<ResetExpiryMode>('keep');
@@ -55,6 +56,7 @@ export default function ResetBearerKeyDialog({ keyData, onClose, onReset }: Prop
         return;
       }
       setToken(result.data.token);
+      setRevealable(result.data.revealable === true);
       await onReset();
     } catch {
       setError(t('settings.resetBearerKeyError'));
@@ -77,7 +79,13 @@ export default function ResetBearerKeyDialog({ keyData, onClose, onReset }: Prop
           {t('settings.resetBearerKey')} — {keyData.name}
         </h2>
         <p id="reset-key-description" className="hub-sub mb-4">
-          {t(token ? 'settings.resetBearerKeySuccess' : 'settings.resetBearerKeyConfirm')}
+          {t(
+            !token
+              ? 'settings.resetBearerKeyConfirm'
+              : revealable
+                ? 'settings.personalKeySaved'
+                : 'settings.resetBearerKeySuccess',
+          )}
         </p>
         {!token && (
           <div className="mb-4 space-y-2">

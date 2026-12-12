@@ -337,6 +337,7 @@ import { replicaConfiguration, replicaRequestContext } from '../../src/middlewar
 import { databaseTransaction } from '../../src/db/transactionContext.js';
 import {
   createBearerKey,
+  revealPersonalKey,
   deleteBearerKey,
   resetBearerKey,
   updateBearerKey,
@@ -459,6 +460,7 @@ const buildRouterApp = (actor: { username: string; isAdmin: boolean; authVia?: s
   app.post('/api/auth/keys', createBearerKey);
   app.put('/api/auth/keys/:id', updateBearerKey);
   app.post('/api/auth/keys/:id/reset', resetBearerKey);
+  app.post('/api/auth/keys/:id/reveal', revealPersonalKey);
   app.delete('/api/auth/keys/:id', deleteBearerKey);
 
   // Users
@@ -1084,6 +1086,37 @@ describe('Audit trail route matrix, credential scrubbing, and transaction rollba
     expect(serialized).not.toContain('sec@example.com');
     expect(serialized).not.toContain(rotatedToken);
   });
+
+  it.each([false, true])(
+    'records a personal key reveal without disclosing secrets (replicaMode=%s)',
+    async (isReplica) => {
+      replicaModeFlag = isReplica;
+      const previous = process.env.MCPHUB_CREDENTIAL_ENCRYPTION_KEY;
+      process.env.MCPHUB_CREDENTIAL_ENCRYPTION_KEY = Buffer.alloc(32, 1).toString('base64');
+      try {
+        const app = buildRouterApp({ username: 'bob', isAdmin: false, authVia: 'sso' });
+        const path = '/api/auth/keys/k-bob';
+        const reset = await request(app).post(path + '/reset').expect(200);
+        const response = await request(app).post(path + '/reveal').expect(200);
+        expect(response.headers['cache-control']).toBe('no-store');
+        expect(response.body.data.token).toBe(reset.body.data.token);
+        expect(recordedAudits.at(-1)).toMatchObject({
+          action: 'key.reveal',
+          targetId: 'k-bob',
+          actorUsername: 'bob',
+        });
+        const events = JSON.stringify(recordedAudits);
+        expect(events).not.toContain(reset.body.data.token);
+        expect(events).not.toContain(keyStore.get('k-bob').tokenCiphertext);
+        failNextAuditInsert = true;
+        const failed = await request(app).post(path + '/reveal').expect(503);
+        expect(failed.text).not.toContain(reset.body.data.token);
+      } finally {
+        if (previous === undefined) delete process.env.MCPHUB_CREDENTIAL_ENCRYPTION_KEY;
+        else process.env.MCPHUB_CREDENTIAL_ENCRYPTION_KEY = previous;
+      }
+    },
+  );
 
   it.each([false, true])(
     'rolls back config and skips post-commit side effects when audit insert fails (replicaMode=%s)',

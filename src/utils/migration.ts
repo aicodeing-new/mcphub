@@ -281,9 +281,9 @@ export async function migrateToDatabase(seedServersAndGroups = true): Promise<bo
       for (const key of settings.bearerKeys) {
         await bearerKeyRepo.create({
           name: key.name,
-          // Keys created by a hashing-aware version only carry tokenHash/tokenPrefix
+          // Preserve encrypted personal keys without decrypting them during import.
           ...(key.tokenHash
-            ? { tokenHash: key.tokenHash, tokenPrefix: key.tokenPrefix }
+            ? { tokenHash: key.tokenHash, tokenPrefix: key.tokenPrefix, tokenCiphertext: key.tokenCiphertext }
             : { token: key.token }),
           enabled: key.enabled,
           kind: key.kind ?? 'system',

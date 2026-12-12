@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { toStoredToken } from '../../src/utils/bearerKeyToken.js';
+import { sealPersonalKey, unsealPersonalKey } from '../../src/utils/personalKeySecret.js';
 import { jest } from '@jest/globals';
 import { DataSource } from 'typeorm';
 import BearerKeyEntity from '../../src/db/entities/BearerKey.js';
@@ -90,6 +93,49 @@ const runPgSuiteAssertions = (getSource: () => DataSource, getDao: () => BearerK
     );
     return Number(version);
   };
+
+  it('backfills only the same active personal key and never restores a stale secret', async () => {
+    const previous = process.env.MCPHUB_CREDENTIAL_ENCRYPTION_KEY;
+    process.env.MCPHUB_CREDENTIAL_ENCRYPTION_KEY = randomBytes(32).toString('base64');
+    try {
+      const dao = getDao();
+      const token = 'mcphub_' + randomBytes(32).toString('hex');
+      const meta = { owner: 'alice', kind: 'user' as const };
+      const key = await dao.create({
+        ...meta, token, name: 'test', enabled: true, accessType: 'all',
+      });
+      const ciphertext = sealPersonalKey(meta, token)!;
+      const save = (value = ciphertext) =>
+        dao.storePersonalCiphertext(key.id, meta.owner, key.tokenHash!, value);
+      await dao.storePersonalCiphertext(key.id, 'bob', key.tokenHash!, ciphertext);
+      expect((await dao.findById(key.id))?.tokenCiphertext).toBeUndefined();
+      await Promise.all([save(), save()]);
+      const found = (await dao.findByToken(token))!;
+      expect(found.token).toBeUndefined();
+      expect(found.tokenCiphertext).toBe(ciphertext);
+      expect(unsealPersonalKey(found)).toBe(token);
+      expect(await dao.findByToken(ciphertext)).toBeUndefined();
+      const rev = await getRevision();
+      await save(sealPersonalKey(meta, token));
+      expect((await dao.findById(key.id))?.tokenCiphertext).toBe(ciphertext);
+      expect(await getRevision()).toBe(rev);
+      const next = 'mcphub_' + randomBytes(32).toString('hex');
+      await dao.update(key.id, {
+        ...toStoredToken(next),
+        tokenCiphertext: sealPersonalKey(meta, next),
+      });
+      await save();
+      await dao.update(key.id, { name: 'edited' });
+      expect(await dao.findByToken(token)).toBeUndefined();
+      expect(unsealPersonalKey((await dao.findById(key.id))!)).toBe(next);
+      await dao.delete(key.id);
+      await save();
+      expect(await dao.findById(key.id)).toBeUndefined();
+    } finally {
+      if (previous === undefined) delete process.env.MCPHUB_CREDENTIAL_ENCRYPTION_KEY;
+      else process.env.MCPHUB_CREDENTIAL_ENCRYPTION_KEY = previous;
+    }
+  });
 
   it('enforces FK ON DELETE CASCADE on bearer_key_usage', async () => {
     const rows = (await getSource().query(`

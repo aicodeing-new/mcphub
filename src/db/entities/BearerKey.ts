@@ -18,7 +18,8 @@ export class BearerKey {
   @Column({ type: 'varchar', length: 100 })
   name: string;
 
-  // Legacy plaintext column: emptied once the key has been hashed at startup
+  // Without token_hash this is legacy plaintext. With a hash, only an authenticated
+  // envelope for the owner may be stored here. Authentication always uses the hash.
   @Column({ type: 'varchar', length: 512, nullable: true })
   token?: string | null;
 

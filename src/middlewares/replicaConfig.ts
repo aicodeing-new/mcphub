@@ -93,11 +93,13 @@ export const replicaConfiguration: RequestHandler = async (req, res, next) => {
   if (!isConfigurationPath(req.path)) return next();
 
   const replica = isReplicaMode();
-  const mutation = !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
+  // Revealing a personal key writes an audit event but never changes configuration.
+  const reveal = req.method === 'POST' && /^\/auth\/keys\/[^/]+\/reveal\/?$/i.test(req.path);
+  const mutation = !reveal && !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
   const auditEnabled = typeof isAuditLoggingEnabled === 'function' && isAuditLoggingEnabled();
   const dbReady = typeof isDatabaseInitialized === 'function' ? isDatabaseInitialized() : false;
   if (!replica) {
-    if (!mutation || !auditEnabled) {
+    if ((!mutation && !reveal) || !auditEnabled) {
       return next();
     }
     if (!dbReady) {
